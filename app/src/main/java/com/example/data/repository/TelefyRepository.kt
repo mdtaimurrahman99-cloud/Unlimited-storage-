@@ -1,0 +1,1219 @@
+package com.example.data.repository
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
+import android.net.Uri
+import com.example.data.backup.BackupIndexImportResult
+import com.example.data.backup.IndexBackupManager
+import com.example.data.crypto.VaultCryptoManager
+import com.example.data.local.ActivityLogEntity
+import com.example.data.local.ChunkEntity
+import com.example.data.local.FileEntity
+import com.example.data.local.FolderEntity
+import com.example.data.local.TelefyDao
+import com.example.data.preferences.AppPreferences
+import com.example.data.preferences.UserSettings
+import com.example.data.telegram.TelegramBotClient
+import com.example.data.telegram.TelegramConnectionResult
+import com.example.ui.utils.Formatters
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.MessageDigest
+import java.util.UUID
+import javax.crypto.SecretKey
+
+enum class TransferDirection { UPLOAD, DOWNLOAD }
+enum class TransferStatus { QUEUED, RUNNING, COMPLETED, FAILED, CANCELLED }
+
+data class TransferTask(
+    val id: String = UUID.randomUUID().toString(),
+    val fileName: String,
+    val direction: TransferDirection,
+    val status: TransferStatus = TransferStatus.QUEUED,
+    val totalBytes: Long = 0L,
+    val processedBytes: Long = 0L,
+    val currentChunk: Int = 0,
+    val totalChunks: Int = 1,
+    val speedBytesPerSec: Double = 0.0,
+    val modeLabel: String = "Local Fallback",
+    val detailMessage: String = "Preparing...",
+    val errorMessage: String? = null,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    val progress: Float
+        get() = if (totalBytes > 0) (processedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+}
+
+class TelefyRepository(
+    private val context: Context,
+    private val dao: TelefyDao,
+    private val prefs: AppPreferences,
+    private val telegramClient: TelegramBotClient = TelegramBotClient()
+) {
+    val foldersFlow: Flow<List<FolderEntity>> = dao.observeAllFolders()
+    val filesFlow: Flow<List<FileEntity>> = dao.observeAllFiles()
+    val chunksFlow: Flow<List<ChunkEntity>> = dao.observeAllChunks()
+    val activityLogsFlow: Flow<List<ActivityLogEntity>> = dao.observeActivityLogs()
+    val settingsFlow: Flow<UserSettings> = prefs.settingsFlow
+
+    private val _transfers = MutableStateFlow<List<TransferTask>>(emptyList())
+    val transfersFlow: StateFlow<List<TransferTask>> = _transfers.asStateFlow()
+
+    private val cancelledTaskIds = mutableSetOf<String>()
+
+    private val chunksRootDir: File
+        get() = File(context.filesDir, "chunks").apply { mkdirs() }
+
+    private val previewCacheDir: File
+        get() = File(context.cacheDir, "previews").apply { mkdirs() }
+
+    suspend fun ensureSeededWorkspace() = withContext(Dispatchers.IO) {
+        val settings = prefs.settingsFlow.first()
+        if (settings.isSeeded) return@withContext
+
+        val existingFolders = dao.getAllFoldersOnce()
+        val existingFiles = dao.getAllFilesOnce()
+        if (existingFolders.isEmpty() && existingFiles.isEmpty()) {
+            val now = System.currentTimeMillis()
+            val docsFolderId = UUID.randomUUID().toString()
+            val mediaFolderId = UUID.randomUUID().toString()
+            val wallpapersFolderId = UUID.randomUUID().toString()
+            val archiveFolderId = UUID.randomUUID().toString()
+
+            dao.upsertFolders(
+                listOf(
+                    FolderEntity(id = mediaFolderId, name = "Camera Backup", colorKey = "amber", isStarred = true, createdAt = now - 86_400_000L, updatedAt = now),
+                    FolderEntity(id = wallpapersFolderId, name = "Wallpapers", colorKey = "cyan", createdAt = now - 64_800_000L, updatedAt = now),
+                    FolderEntity(id = docsFolderId, name = "Notes & Scans", colorKey = "indigo", isStarred = true, createdAt = now - 43_200_000L, updatedAt = now),
+                    FolderEntity(id = archiveFolderId, name = "Split Archives", colorKey = "emerald", createdAt = now - 21_600_000L, updatedAt = now)
+                )
+            )
+
+            // Seed a real readable Markdown guide & sample visual poster so preview/gallery/chunking work immediately
+            val readmeContent = """
+                # Telefy Cloud — Quick Start Guide
+                
+                Welcome to **Telefy Cloud**, your mobile-first Cloud Drive & Encrypted Vault.
+                
+                ## Storage Modes
+                - **Local Fallback Mode** (Active by default): Every folder, file chunk, and vault entry is persisted locally on-device with Room + buffered file chunking.
+                - **Telegram Bot Cloud Mode**: Enter your Bot Token & Channel ID in **Settings** to stream chunks directly via Telegram `sendDocument` and store returned `file_id` & `message_id`.
+                
+                ## Large File Chunking (2GB+ Ready)
+                Files larger than your selected chunk threshold (default **20 MB** for Telegram Bot API compatibility) are automatically sliced into sequential `.part` chunks using 64 KB buffered streaming and reassembled seamlessly on download.
+                
+                ## Private Vault (AES-256-GCM)
+                Set a PIN/Passphrase in the **Vault** tab to encrypt both file contents and metadata client-side using PBKDF2-HMAC-SHA256 + AES-256-GCM.
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+
+            saveRawBytesAsFile(
+                name = "Welcome_to_Telefy.md",
+                mimeType = "text/markdown",
+                bytes = readmeContent,
+                folderId = docsFolderId,
+                chunkSizeBytes = 20L * 1024L * 1024L,
+                isStarred = true,
+                createdAt = now - 3_600_000L
+            )
+
+            val sampleBannerBytes = createStarterImageBytes()
+            saveRawBytesAsFile(
+                name = "Telefy_Workspace_Backdrop.png",
+                mimeType = "image/png",
+                bytes = sampleBannerBytes,
+                folderId = mediaFolderId,
+                chunkSizeBytes = 20L * 1024L * 1024L,
+                isStarred = false,
+                createdAt = now - 1_800_000L
+            )
+
+            // Seed a sample multi-part split archive (split into 3 real chunks at 128 KB threshold)
+            val splitPayload = ByteArray(320 * 1024) { idx -> (idx % 251).toByte() }
+            saveRawBytesAsFile(
+                name = "Sample_MultiPart_Backup.bin",
+                mimeType = "application/octet-stream",
+                bytes = splitPayload,
+                folderId = archiveFolderId,
+                chunkSizeBytes = 128L * 1024L,
+                isStarred = false,
+                createdAt = now - 900_000L
+            )
+
+            log(
+                action = "Workspace Initialized",
+                detail = "Ready in Local Fallback Mode with starter folders & sample files.",
+                level = "INFO"
+            )
+        }
+        prefs.setSeeded(true)
+    }
+
+    private fun createStarterImageBytes(): ByteArray {
+        val bmp = Bitmap.createBitmap(960, 540, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.shader = LinearGradient(
+            0f, 0f, 960f, 540f,
+            intArrayOf(Color.parseColor("#090D16"), Color.parseColor("#0D3A58"), Color.parseColor("#252D6B")),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, 960f, 540f, paint)
+        paint.shader = null
+        paint.color = Color.parseColor("#38BDF8")
+        paint.alpha = 55
+        canvas.drawCircle(760f, 140f, 180f, paint)
+        paint.color = Color.parseColor("#818CF8")
+        paint.alpha = 45
+        canvas.drawCircle(200f, 410f, 150f, paint)
+        paint.alpha = 240
+        paint.color = Color.WHITE
+        paint.textSize = 48f
+        paint.isFakeBoldText = true
+        canvas.drawText("Telefy Cloud Backup", 72f, 250f, paint)
+        paint.textSize = 26f
+        paint.isFakeBoldText = false
+        paint.color = Color.parseColor("#BAE6FD")
+        canvas.drawText("AES-256 Vault • Chunked Storage • Telegram Sync", 72f, 305f, paint)
+        return ByteArrayOutputStream().use { out ->
+            bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+            bmp.recycle()
+            out.toByteArray()
+        }
+    }
+
+    private suspend fun saveRawBytesAsFile(
+        name: String,
+        mimeType: String,
+        bytes: ByteArray,
+        folderId: String?,
+        chunkSizeBytes: Long,
+        isStarred: Boolean = false,
+        createdAt: Long = System.currentTimeMillis()
+    ) {
+        val fileId = UUID.randomUUID().toString()
+        val fileDir = File(chunksRootDir, fileId).apply { mkdirs() }
+        val totalSize = bytes.size.toLong()
+        val chunks = mutableListOf<ChunkEntity>()
+        var offset = 0
+        var index = 0
+        while (offset < bytes.size || (bytes.isEmpty() && index == 0)) {
+            val end = minOf(bytes.size, offset + chunkSizeBytes.toInt())
+            val slice = bytes.copyOfRange(offset, end)
+            val partFile = File(fileDir, "part_%03d.bin".format(index))
+            partFile.writeBytes(slice)
+            chunks += ChunkEntity(
+                id = UUID.randomUUID().toString(),
+                fileId = fileId,
+                chunkIndex = index,
+                sizeBytes = slice.size.toLong(),
+                localPath = partFile.absolutePath,
+                sha256 = VaultCryptoManager.sha256Hex(slice),
+                isEncrypted = false
+            )
+            offset = end
+            index++
+            if (bytes.isEmpty()) break
+        }
+        val fileEntity = FileEntity(
+            id = fileId,
+            name = name,
+            mimeType = mimeType,
+            sizeBytes = totalSize,
+            folderId = folderId,
+            isStarred = isStarred,
+            isSplit = chunks.size > 1,
+            chunkCount = chunks.size,
+            chunkSizeBytes = chunkSizeBytes,
+            storageMode = "LOCAL_FALLBACK",
+            sha256 = VaultCryptoManager.sha256Hex(bytes),
+            createdAt = createdAt,
+            updatedAt = createdAt
+        )
+        dao.upsertFile(fileEntity)
+        dao.upsertChunks(chunks)
+    }
+
+    suspend fun uploadUris(
+        uris: List<Uri>,
+        targetFolderId: String?,
+        isVault: Boolean,
+        vaultKey: SecretKey?,
+        chunkSizeMbOverride: Int? = null
+    ) = withContext(Dispatchers.IO) {
+        val settings = prefs.settingsFlow.first()
+        val requestedChunkMb = chunkSizeMbOverride ?: settings.chunkSizeMb
+        val rawChunkBytes = requestedChunkMb.toLong().coerceAtLeast(1L) * 1024L * 1024L
+        // Keep encrypted chunks bounded to 8 MB in memory for mobile stability during AES-GCM sealing
+        val effectiveChunkBytes = if (isVault) minOf(rawChunkBytes, 8L * 1024L * 1024L) else rawChunkBytes
+
+        for (uri in uris) {
+            val (name, reportedSize, mimeType) = Formatters.queryUriMeta(context, uri)
+            val taskId = UUID.randomUUID().toString()
+            val modeLabel = when {
+                isVault && settings.isTelegramConfigured -> "AES-256 + Telegram"
+                isVault -> "AES-256 Vault"
+                settings.isTelegramConfigured -> "Telegram Cloud"
+                else -> "Local Fallback"
+            }
+            val initialTotal = if (reportedSize > 0) reportedSize else 1L
+            val estChunks = if (reportedSize > 0) ((reportedSize + effectiveChunkBytes - 1) / effectiveChunkBytes).toInt().coerceAtLeast(1) else 1
+
+            addOrUpdateTask(
+                TransferTask(
+                    id = taskId,
+                    fileName = name,
+                    direction = TransferDirection.UPLOAD,
+                    status = TransferStatus.RUNNING,
+                    totalBytes = initialTotal,
+                    processedBytes = 0L,
+                    currentChunk = 1,
+                    totalChunks = estChunks,
+                    modeLabel = modeLabel,
+                    detailMessage = "Slicing into ${Formatters.formatBytes(effectiveChunkBytes)} chunks..."
+                )
+            )
+
+            try {
+                val compressedPayload = if (
+                    settings.compressPhotosOnUpload &&
+                    mimeType.startsWith("image/", ignoreCase = true) &&
+                    !mimeType.equals("image/gif", ignoreCase = true) &&
+                    reportedSize in 1L..(32L * 1024L * 1024L)
+                ) {
+                    compressImageFromUri(uri, name, reportedSize)
+                } else {
+                    null
+                }
+
+                if (compressedPayload != null) {
+                    val (compressedBytes, outName, outMime) = compressedPayload
+                    updateTask(taskId) {
+                        it.copy(
+                            fileName = outName,
+                            totalBytes = compressedBytes.size.toLong(),
+                            detailMessage = "Compressed photo (${Formatters.formatBytes(reportedSize)} -> ${Formatters.formatBytes(compressedBytes.size.toLong())})"
+                        )
+                    }
+                    log(
+                        action = "Photo Compressed",
+                        detail = "$name optimized from ${Formatters.formatBytes(reportedSize)} to ${Formatters.formatBytes(compressedBytes.size.toLong())}.",
+                        level = "INFO"
+                    )
+                    compressedBytes.inputStream().use { inputStream ->
+                        processStreamUpload(
+                            taskId = taskId,
+                            inputStream = inputStream,
+                            fileName = outName,
+                            mimeType = outMime,
+                            reportedSize = compressedBytes.size.toLong(),
+                            targetFolderId = targetFolderId,
+                            effectiveChunkBytes = effectiveChunkBytes,
+                            isVault = isVault,
+                            vaultKey = vaultKey,
+                            settings = settings,
+                            modeLabel = modeLabel
+                        )
+                    }
+                } else {
+                    context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                        processStreamUpload(
+                            taskId = taskId,
+                            inputStream = inputStream,
+                            fileName = name,
+                            mimeType = mimeType,
+                            reportedSize = reportedSize,
+                            targetFolderId = targetFolderId,
+                            effectiveChunkBytes = effectiveChunkBytes,
+                            isVault = isVault,
+                            vaultKey = vaultKey,
+                            settings = settings,
+                            modeLabel = modeLabel
+                        )
+                    } ?: throw IllegalStateException("Unable to read selected file.")
+                }
+            } catch (e: Exception) {
+                val cancelled = cancelledTaskIds.remove(taskId)
+                updateTask(taskId) {
+                    it.copy(
+                        status = if (cancelled) TransferStatus.CANCELLED else TransferStatus.FAILED,
+                        detailMessage = if (cancelled) "Cancelled" else "Failed",
+                        errorMessage = e.localizedMessage
+                    )
+                }
+                log(
+                    action = if (cancelled) "Upload Cancelled" else "Upload Failed",
+                    detail = "$name: ${e.localizedMessage ?: "Unknown error"}",
+                    level = if (cancelled) "WARN" else "ERROR"
+                )
+            }
+        }
+    }
+
+    private fun compressImageFromUri(
+        uri: Uri,
+        originalName: String,
+        originalSize: Long
+    ): Triple<ByteArray, String, String>? {
+        return try {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, boundsOpts)
+            }
+            val srcW = boundsOpts.outWidth
+            val srcH = boundsOpts.outHeight
+            if (srcW <= 0 || srcH <= 0) return null
+
+            var sampleSize = 1
+            val maxDim = 2048
+            while ((srcW / sampleSize) > maxDim * 2 || (srcH / sampleSize) > maxDim * 2) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val decoded = context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, decodeOpts)
+            } ?: return null
+
+            val scale = minOf(1f, maxDim.toFloat() / maxOf(decoded.width, decoded.height).toFloat())
+            val finalBitmap = if (scale < 0.99f) {
+                Bitmap.createScaledBitmap(
+                    decoded,
+                    (decoded.width * scale).toInt().coerceAtLeast(1),
+                    (decoded.height * scale).toInt().coerceAtLeast(1),
+                    true
+                ).also { if (it != decoded) decoded.recycle() }
+            } else {
+                decoded
+            }
+
+            val outBytes = ByteArrayOutputStream().use { baos ->
+                finalBitmap.compress(Bitmap.CompressFormat.JPEG, 85, baos)
+                finalBitmap.recycle()
+                baos.toByteArray()
+            }
+
+            if (originalSize > 0 && outBytes.size >= originalSize) {
+                null
+            } else {
+                val baseName = originalName.substringBeforeLast('.', originalName)
+                Triple(outBytes, "$baseName.jpg", "image/jpeg")
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun createTextFile(
+        fileName: String,
+        content: String,
+        targetFolderId: String?,
+        isVault: Boolean,
+        vaultKey: SecretKey?
+    ) = withContext(Dispatchers.IO) {
+        val cleanName = if (fileName.contains('.')) fileName.trim() else "${fileName.trim()}.md"
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        val settings = prefs.settingsFlow.first()
+        val chunkBytes = settings.chunkSizeMb.toLong().coerceAtLeast(1L) * 1024L * 1024L
+        val taskId = UUID.randomUUID().toString()
+        val modeLabel = if (isVault) "AES-256 Vault" else if (settings.isTelegramConfigured) "Telegram Cloud" else "Local Fallback"
+
+        addOrUpdateTask(
+            TransferTask(
+                id = taskId,
+                fileName = cleanName,
+                direction = TransferDirection.UPLOAD,
+                status = TransferStatus.RUNNING,
+                totalBytes = bytes.size.toLong().coerceAtLeast(1L),
+                currentChunk = 1,
+                totalChunks = 1,
+                modeLabel = modeLabel,
+                detailMessage = "Saving document..."
+            )
+        )
+
+        try {
+            bytes.inputStream().use { stream ->
+                processStreamUpload(
+                    taskId = taskId,
+                    inputStream = stream,
+                    fileName = cleanName,
+                    mimeType = if (cleanName.endsWith(".json")) "application/json" else "text/markdown",
+                    reportedSize = bytes.size.toLong(),
+                    targetFolderId = targetFolderId,
+                    effectiveChunkBytes = chunkBytes,
+                    isVault = isVault,
+                    vaultKey = vaultKey,
+                    settings = settings,
+                    modeLabel = modeLabel
+                )
+            }
+        } catch (e: Exception) {
+            updateTask(taskId) {
+                it.copy(status = TransferStatus.FAILED, errorMessage = e.localizedMessage, detailMessage = "Failed")
+            }
+        }
+    }
+
+    private suspend fun processStreamUpload(
+        taskId: String,
+        inputStream: InputStream,
+        fileName: String,
+        mimeType: String,
+        reportedSize: Long,
+        targetFolderId: String?,
+        effectiveChunkBytes: Long,
+        isVault: Boolean,
+        vaultKey: SecretKey?,
+        settings: UserSettings,
+        modeLabel: String
+    ) {
+        if (isVault && vaultKey == null) {
+            throw IllegalStateException("Vault is locked. Unlock Vault before uploading encrypted files.")
+        }
+
+        val fileId = UUID.randomUUID().toString()
+        val fileDir = File(chunksRootDir, fileId).apply { mkdirs() }
+        val fullFileDigest = MessageDigest.getInstance("SHA-256")
+        val chunkEntities = mutableListOf<ChunkEntity>()
+
+        val copyBuf = ByteArray(64 * 1024)
+        var chunkIndex = 0
+        var totalBytesRead = 0L
+        val startTimeNs = System.nanoTime()
+        var reachedEof = false
+
+        var firstTelegramFileId: String? = null
+        var firstTelegramMsgId: Long? = null
+        var allChunksSyncedToTelegram = settings.isTelegramConfigured
+
+        while (!reachedEof) {
+            if (cancelledTaskIds.contains(taskId)) {
+                fileDir.deleteRecursively()
+                throw IllegalStateException("Transfer cancelled by user")
+            }
+
+            val rawTempFile = File(fileDir, "raw_part_%03d.tmp".format(chunkIndex))
+            var chunkPlainBytes = 0L
+            val chunkDigest = MessageDigest.getInstance("SHA-256")
+
+            FileOutputStream(rawTempFile).use { out ->
+                while (chunkPlainBytes < effectiveChunkBytes) {
+                    val toRead = minOf(copyBuf.size.toLong(), effectiveChunkBytes - chunkPlainBytes).toInt()
+                    val n = inputStream.read(copyBuf, 0, toRead)
+                    if (n < 0) {
+                        reachedEof = true
+                        break
+                    }
+                    if (n > 0) {
+                        out.write(copyBuf, 0, n)
+                        chunkDigest.update(copyBuf, 0, n)
+                        fullFileDigest.update(copyBuf, 0, n)
+                        chunkPlainBytes += n
+                        totalBytesRead += n
+
+                        val elapsedSec = ((System.nanoTime() - startTimeNs) / 1_000_000_000.0).coerceAtLeast(0.05)
+                        val speed = totalBytesRead / elapsedSec
+                        val estTotal = if (reportedSize > 0) maxOf(reportedSize, totalBytesRead) else totalBytesRead
+                        val estChunks = ((estTotal + effectiveChunkBytes - 1) / effectiveChunkBytes).toInt().coerceAtLeast(chunkIndex + 1)
+
+                        updateTask(taskId) {
+                            it.copy(
+                                totalBytes = estTotal.coerceAtLeast(1L),
+                                processedBytes = totalBytesRead,
+                                currentChunk = chunkIndex + 1,
+                                totalChunks = estChunks,
+                                speedBytesPerSec = speed,
+                                detailMessage = "Chunk ${chunkIndex + 1}/$estChunks • ${if (isVault) "AES-256 sealing" else "Streaming"}..."
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (chunkPlainBytes == 0L && chunkIndex > 0) {
+                rawTempFile.delete()
+                break
+            }
+
+            val finalChunkFile: File
+            var ivBase64: String? = null
+            if (isVault && vaultKey != null) {
+                val plain = rawTempFile.readBytes()
+                val enc = VaultCryptoManager.encryptBytes(plain, vaultKey)
+                rawTempFile.delete()
+                finalChunkFile = File(fileDir, "part_%03d.enc".format(chunkIndex))
+                finalChunkFile.writeBytes(enc.cipherBytes)
+                ivBase64 = enc.ivBase64
+            } else {
+                finalChunkFile = File(fileDir, "part_%03d.bin".format(chunkIndex))
+                rawTempFile.renameTo(finalChunkFile)
+            }
+
+            var tgFileId: String? = null
+            var tgMsgId: Long? = null
+            if (settings.isTelegramConfigured) {
+                val estChunks = ((maxOf(reportedSize, totalBytesRead) + effectiveChunkBytes - 1) / effectiveChunkBytes)
+                    .toInt().coerceAtLeast(chunkIndex + 1)
+                updateTask(taskId) {
+                    it.copy(
+                        currentChunk = chunkIndex + 1,
+                        totalChunks = estChunks,
+                        detailMessage = "Chunk ${chunkIndex + 1}/$estChunks • Uploading to Telegram..."
+                    )
+                }
+                val uploadName = if (estChunks > 1) "${fileName}.part%03d".format(chunkIndex) else fileName
+                val res = telegramClient.sendDocument(
+                    botToken = settings.telegramBotToken,
+                    chatId = settings.telegramChatId,
+                    file = finalChunkFile,
+                    uploadFileName = if (isVault) "vault_${fileId.take(6)}_p$chunkIndex.enc" else uploadName,
+                    caption = "Telefy Cloud • ${if (isVault) "Encrypted Vault" else fileName} (${chunkIndex + 1})"
+                )
+                if (res.ok && res.fileId != null) {
+                    tgFileId = res.fileId
+                    tgMsgId = res.messageId
+                    if (firstTelegramFileId == null) {
+                        firstTelegramFileId = res.fileId
+                        firstTelegramMsgId = res.messageId
+                    }
+                } else {
+                    allChunksSyncedToTelegram = false
+                    log(
+                        action = "Telegram Fallback",
+                        detail = "Chunk ${chunkIndex + 1} of $fileName saved locally (${res.error ?: "API error"}).",
+                        level = "WARN",
+                        fileId = fileId
+                    )
+                }
+            }
+
+            chunkEntities += ChunkEntity(
+                id = UUID.randomUUID().toString(),
+                fileId = fileId,
+                chunkIndex = chunkIndex,
+                sizeBytes = finalChunkFile.length(),
+                localPath = finalChunkFile.absolutePath,
+                telegramFileId = tgFileId,
+                telegramMessageId = tgMsgId,
+                sha256 = chunkDigest.digest().joinToString("") { "%02x".format(it) },
+                isEncrypted = isVault,
+                ivBase64 = ivBase64
+            )
+            chunkIndex++
+            if (chunkPlainBytes == 0L) break
+        }
+
+        val now = System.currentTimeMillis()
+        var displayName = fileName
+        var storedMime = mimeType
+        var encryptedMeta: String? = null
+        var encryptedMetaIv: String? = null
+
+        if (isVault && vaultKey != null) {
+            val metaJson = JSONObject().apply {
+                put("name", fileName)
+                put("mimeType", mimeType)
+            }.toString()
+            val (cipherMeta, metaIv) = VaultCryptoManager.encryptString(metaJson, vaultKey)
+            encryptedMeta = cipherMeta
+            encryptedMetaIv = metaIv
+            displayName = "vault_${fileId.take(8)}.enc"
+            storedMime = "application/octet-stream"
+        }
+
+        val storageMode = when {
+            isVault -> "ENCRYPTED_VAULT"
+            allChunksSyncedToTelegram && firstTelegramFileId != null -> "TELEGRAM_SYNCED"
+            else -> "LOCAL_FALLBACK"
+        }
+
+        val entity = FileEntity(
+            id = fileId,
+            name = displayName,
+            mimeType = storedMime,
+            sizeBytes = totalBytesRead,
+            folderId = targetFolderId,
+            isVault = isVault,
+            isEncrypted = isVault,
+            encryptedMeta = encryptedMeta,
+            encryptedMetaIv = encryptedMetaIv,
+            isSplit = chunkEntities.size > 1,
+            chunkCount = chunkEntities.size,
+            chunkSizeBytes = effectiveChunkBytes,
+            telegramFileId = firstTelegramFileId,
+            telegramMessageId = firstTelegramMsgId,
+            storageMode = storageMode,
+            sha256 = fullFileDigest.digest().joinToString("") { "%02x".format(it) },
+            createdAt = now,
+            updatedAt = now
+        )
+
+        dao.upsertFile(entity)
+        dao.upsertChunks(chunkEntities)
+
+        updateTask(taskId) {
+            it.copy(
+                status = TransferStatus.COMPLETED,
+                totalBytes = totalBytesRead.coerceAtLeast(1L),
+                processedBytes = totalBytesRead.coerceAtLeast(1L),
+                currentChunk = chunkEntities.size,
+                totalChunks = chunkEntities.size,
+                modeLabel = modeLabel,
+                detailMessage = "Done • ${chunkEntities.size} ${if (chunkEntities.size == 1) "part" else "parts"}"
+            )
+        }
+
+        log(
+            action = if (isVault) "Vault Encrypted Upload" else "File Uploaded",
+            detail = "$fileName (${Formatters.formatBytes(totalBytesRead)}, ${chunkEntities.size} chunk(s)) via $modeLabel",
+            level = "SUCCESS",
+            fileId = fileId
+        )
+    }
+
+    suspend fun reassembleFileForPreview(
+        file: FileEntity,
+        resolvedName: String,
+        vaultKey: SecretKey?
+    ): File = withContext(Dispatchers.IO) {
+        val outFile = File(previewCacheDir, "${file.id}_$resolvedName")
+        if (outFile.exists() && !file.isEncrypted && outFile.length() == file.sizeBytes) {
+            return@withContext outFile
+        }
+        FileOutputStream(outFile).use { output ->
+            streamReassemble(file, resolvedName, vaultKey, output)
+        }
+        outFile
+    }
+
+    suspend fun exportReassembledFileToUri(
+        file: FileEntity,
+        resolvedName: String,
+        destUri: Uri,
+        vaultKey: SecretKey?
+    ) = withContext(Dispatchers.IO) {
+        context.contentResolver.openOutputStream(destUri)?.use { output ->
+            streamReassemble(file, resolvedName, vaultKey, output)
+        } ?: throw IllegalStateException("Unable to open destination output stream.")
+    }
+
+    private suspend fun streamReassemble(
+        file: FileEntity,
+        resolvedName: String,
+        vaultKey: SecretKey?,
+        output: OutputStream
+    ) {
+        val chunks = dao.getChunksForFile(file.id).sortedBy { it.chunkIndex }
+        if (chunks.isEmpty()) throw IllegalStateException("No chunks found for ${file.name}")
+
+        val settings = prefs.settingsFlow.first()
+        val taskId = UUID.randomUUID().toString()
+        val total = chunks.sumOf { it.sizeBytes }.coerceAtLeast(1L)
+
+        addOrUpdateTask(
+            TransferTask(
+                id = taskId,
+                fileName = resolvedName,
+                direction = TransferDirection.DOWNLOAD,
+                status = TransferStatus.RUNNING,
+                totalBytes = total,
+                currentChunk = 1,
+                totalChunks = chunks.size,
+                modeLabel = if (file.isEncrypted) "AES-256 Decrypt" else "Merge Chunks",
+                detailMessage = "Reassembling ${chunks.size} chunk(s)..."
+            )
+        )
+
+        var processed = 0L
+        val startNs = System.nanoTime()
+        val buf = ByteArray(64 * 1024)
+
+        try {
+            chunks.forEachIndexed { idx, chunk ->
+                if (cancelledTaskIds.contains(taskId)) {
+                    throw IllegalStateException("Download cancelled")
+                }
+
+                var chunkFile = chunk.localPath?.let { File(it) }?.takeIf { it.exists() }
+                if (chunkFile == null) {
+                    val tgId = chunk.telegramFileId
+                    if (!tgId.isNullOrBlank() && settings.isTelegramConfigured) {
+                        updateTask(taskId) {
+                            it.copy(
+                                currentChunk = idx + 1,
+                                detailMessage = "Chunk ${idx + 1}/${chunks.size} • Fetching from Telegram..."
+                            )
+                        }
+                        val restoredDir = File(chunksRootDir, file.id).apply { mkdirs() }
+                        val restoredFile = File(restoredDir, "part_%03d.bin".format(chunk.chunkIndex))
+                        val ok = telegramClient.downloadFile(settings.telegramBotToken, tgId, restoredFile)
+                        if (ok && restoredFile.exists()) {
+                            chunkFile = restoredFile
+                            dao.upsertChunks(listOf(chunk.copy(localPath = restoredFile.absolutePath)))
+                        }
+                    }
+                }
+
+                val activeFile = chunkFile
+                    ?: throw IllegalStateException("Chunk ${idx + 1} missing locally and Telegram credentials unavailable.")
+
+                if (chunk.isEncrypted) {
+                    val key = vaultKey ?: throw IllegalStateException("Vault key required to decrypt.")
+                    val iv = chunk.ivBase64 ?: throw IllegalStateException("Missing IV on encrypted chunk.")
+                    val decrypted = VaultCryptoManager.decryptBytes(activeFile.readBytes(), iv, key)
+                    output.write(decrypted)
+                    processed += activeFile.length()
+                } else {
+                    FileInputStream(activeFile).use { input ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            processed += n
+                        }
+                    }
+                }
+
+                val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.05)
+                updateTask(taskId) {
+                    it.copy(
+                        processedBytes = processed.coerceAtMost(total),
+                        currentChunk = idx + 1,
+                        speedBytesPerSec = processed / elapsedSec,
+                        detailMessage = "Chunk ${idx + 1}/${chunks.size} merged"
+                    )
+                }
+            }
+
+            updateTask(taskId) {
+                it.copy(
+                    status = TransferStatus.COMPLETED,
+                    processedBytes = total,
+                    currentChunk = chunks.size,
+                    detailMessage = "Reassembled ${chunks.size} chunk(s)"
+                )
+            }
+            log(
+                action = "File Reassembled",
+                detail = "$resolvedName (${chunks.size} chunk(s)) merged successfully.",
+                level = "SUCCESS",
+                fileId = file.id
+            )
+        } catch (e: Exception) {
+            updateTask(taskId) {
+                it.copy(status = TransferStatus.FAILED, errorMessage = e.localizedMessage, detailMessage = "Failed")
+            }
+            throw e
+        }
+    }
+
+    suspend fun moveFileToVault(file: FileEntity, vaultKey: SecretKey) = withContext(Dispatchers.IO) {
+        if (file.isVault && file.isEncrypted) return@withContext
+        val chunks = dao.getChunksForFile(file.id).sortedBy { it.chunkIndex }
+        val updatedChunks = mutableListOf<ChunkEntity>()
+        val fileDir = File(chunksRootDir, file.id).apply { mkdirs() }
+
+        for (chunk in chunks) {
+            val srcFile = chunk.localPath?.let { File(it) }?.takeIf { it.exists() }
+                ?: throw IllegalStateException("Local chunk missing for encryption.")
+            val plain = srcFile.readBytes()
+            val enc = VaultCryptoManager.encryptBytes(plain, vaultKey)
+            val encFile = File(fileDir, "part_%03d.enc".format(chunk.chunkIndex))
+            encFile.writeBytes(enc.cipherBytes)
+            if (srcFile.absolutePath != encFile.absolutePath) srcFile.delete()
+            updatedChunks += chunk.copy(
+                localPath = encFile.absolutePath,
+                sizeBytes = encFile.length(),
+                isEncrypted = true,
+                ivBase64 = enc.ivBase64
+            )
+        }
+
+        val metaJson = JSONObject().apply {
+            put("name", file.name)
+            put("mimeType", file.mimeType)
+        }.toString()
+        val (cipherMeta, metaIv) = VaultCryptoManager.encryptString(metaJson, vaultKey)
+
+        dao.upsertChunks(updatedChunks)
+        dao.upsertFile(
+            file.copy(
+                name = "vault_${file.id.take(8)}.enc",
+                mimeType = "application/octet-stream",
+                folderId = null,
+                isVault = true,
+                isEncrypted = true,
+                encryptedMeta = cipherMeta,
+                encryptedMetaIv = metaIv,
+                storageMode = "ENCRYPTED_VAULT",
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        log("Moved to Vault", "Encrypted ${file.name} with AES-256-GCM.", "SUCCESS", file.id)
+    }
+
+    suspend fun removeFileFromVault(
+        file: FileEntity,
+        resolvedName: String,
+        resolvedMime: String,
+        vaultKey: SecretKey
+    ) = withContext(Dispatchers.IO) {
+        val chunks = dao.getChunksForFile(file.id).sortedBy { it.chunkIndex }
+        val updatedChunks = mutableListOf<ChunkEntity>()
+        val fileDir = File(chunksRootDir, file.id).apply { mkdirs() }
+
+        for (chunk in chunks) {
+            val encFile = chunk.localPath?.let { File(it) }?.takeIf { it.exists() }
+                ?: throw IllegalStateException("Encrypted chunk missing.")
+            val iv = chunk.ivBase64 ?: throw IllegalStateException("Missing IV.")
+            val plain = VaultCryptoManager.decryptBytes(encFile.readBytes(), iv, vaultKey)
+            val plainFile = File(fileDir, "part_%03d.bin".format(chunk.chunkIndex))
+            plainFile.writeBytes(plain)
+            if (encFile.absolutePath != plainFile.absolutePath) encFile.delete()
+            updatedChunks += chunk.copy(
+                localPath = plainFile.absolutePath,
+                sizeBytes = plainFile.length(),
+                isEncrypted = false,
+                ivBase64 = null
+            )
+        }
+
+        dao.upsertChunks(updatedChunks)
+        dao.upsertFile(
+            file.copy(
+                name = resolvedName,
+                mimeType = resolvedMime,
+                folderId = null,
+                isVault = false,
+                isEncrypted = false,
+                encryptedMeta = null,
+                encryptedMetaIv = null,
+                storageMode = if (file.telegramFileId != null) "TELEGRAM_SYNCED" else "LOCAL_FALLBACK",
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        log("Restored from Vault", "Decrypted $resolvedName back to Drive.", "INFO", file.id)
+    }
+
+    suspend fun createFolder(name: String, parentId: String?, colorKey: String) {
+        val now = System.currentTimeMillis()
+        val folder = FolderEntity(
+            id = UUID.randomUUID().toString(),
+            name = name.trim(),
+            parentId = parentId,
+            colorKey = colorKey,
+            createdAt = now,
+            updatedAt = now
+        )
+        dao.upsertFolder(folder)
+        log("Folder Created", "Created '${folder.name}'", "INFO")
+    }
+
+    suspend fun renameFolder(folder: FolderEntity, newName: String, newColorKey: String) {
+        dao.updateFolder(
+            folder.copy(
+                name = newName.trim(),
+                colorKey = newColorKey,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        log("Folder Updated", "Updated '${newName.trim()}'", "INFO")
+    }
+
+    suspend fun toggleFolderStar(folder: FolderEntity) {
+        dao.updateFolder(folder.copy(isStarred = !folder.isStarred, updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun moveFolder(folder: FolderEntity, newParentId: String?) {
+        if (folder.id == newParentId) return
+        dao.updateFolder(folder.copy(parentId = newParentId, updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun trashFolders(folders: List<FolderEntity>) {
+        val now = System.currentTimeMillis()
+        folders.forEach { dao.updateFolder(it.copy(isTrashed = true, trashedAt = now)) }
+        log("Moved to Trash", "${folders.size} folder(s) moved to Trash", "INFO")
+    }
+
+    suspend fun restoreFolders(folders: List<FolderEntity>) {
+        folders.forEach { dao.updateFolder(it.copy(isTrashed = false, trashedAt = null)) }
+        log("Restored", "${folders.size} folder(s) restored from Trash", "INFO")
+    }
+
+    suspend fun deleteFoldersPermanently(folders: List<FolderEntity>) = withContext(Dispatchers.IO) {
+        val allFiles = dao.getAllFilesOnce()
+        val allFolders = dao.getAllFoldersOnce()
+        folders.forEach { root ->
+            val descFolderIds = collectDescendantFolderIds(root.id, allFolders)
+            allFiles.filter { it.folderId in descFolderIds }.forEach { deleteFilePermanently(it) }
+            descFolderIds.forEach { dao.deleteFolderById(it) }
+        }
+        log("Deleted Permanently", "${folders.size} folder(s) permanently erased", "WARN")
+    }
+
+    private fun collectDescendantFolderIds(rootId: String, allFolders: List<FolderEntity>): Set<String> {
+        val result = mutableSetOf(rootId)
+        val queue = ArrayDeque<String>()
+        queue.add(rootId)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            allFolders.filter { it.parentId == current }.forEach { child ->
+                if (result.add(child.id)) queue.add(child.id)
+            }
+        }
+        return result
+    }
+
+    suspend fun renameFile(file: FileEntity, newName: String, vaultKey: SecretKey?) {
+        if (file.isEncrypted && vaultKey != null && file.encryptedMeta != null && file.encryptedMetaIv != null) {
+            val decryptedJson = JSONObject(VaultCryptoManager.decryptString(file.encryptedMeta, file.encryptedMetaIv, vaultKey))
+            decryptedJson.put("name", newName.trim())
+            val (newMeta, newIv) = VaultCryptoManager.encryptString(decryptedJson.toString(), vaultKey)
+            dao.upsertFile(file.copy(encryptedMeta = newMeta, encryptedMetaIv = newIv, updatedAt = System.currentTimeMillis()))
+        } else {
+            dao.upsertFile(file.copy(name = newName.trim(), updatedAt = System.currentTimeMillis()))
+        }
+        log("File Renamed", "Renamed file to '${newName.trim()}'", "INFO", file.id)
+    }
+
+    suspend fun toggleFileStar(file: FileEntity) {
+        dao.upsertFile(file.copy(isStarred = !file.isStarred, updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun moveFiles(files: List<FileEntity>, targetFolderId: String?) {
+        val now = System.currentTimeMillis()
+        files.forEach { dao.upsertFile(it.copy(folderId = targetFolderId, updatedAt = now)) }
+        log("Files Moved", "Moved ${files.size} file(s)", "INFO")
+    }
+
+    suspend fun trashFiles(files: List<FileEntity>) {
+        val now = System.currentTimeMillis()
+        files.forEach { dao.upsertFile(it.copy(isTrashed = true, trashedAt = now)) }
+        log("Moved to Trash", "${files.size} file(s) moved to Trash", "INFO")
+    }
+
+    suspend fun restoreFiles(files: List<FileEntity>) {
+        files.forEach { dao.upsertFile(it.copy(isTrashed = false, trashedAt = null)) }
+        log("Restored", "${files.size} file(s) restored", "INFO")
+    }
+
+    suspend fun deleteFilePermanently(file: FileEntity) = withContext(Dispatchers.IO) {
+        File(chunksRootDir, file.id).deleteRecursively()
+        previewCacheDir.listFiles()?.filter { it.name.startsWith("${file.id}_") }?.forEach { it.delete() }
+        dao.deleteChunksForFile(file.id)
+        dao.deleteFileById(file.id)
+    }
+
+    suspend fun emptyTrash() = withContext(Dispatchers.IO) {
+        val trashedFiles = dao.getAllFilesOnce().filter { it.isTrashed }
+        val trashedFolders = dao.getAllFoldersOnce().filter { it.isTrashed }
+        trashedFiles.forEach { deleteFilePermanently(it) }
+        deleteFoldersPermanently(trashedFolders)
+        log("Trash Emptied", "Removed ${trashedFiles.size} file(s) and ${trashedFolders.size} folder(s)", "WARN")
+    }
+
+    // Telegram & Backup Index
+    suspend fun testTelegramConnection(token: String, chatId: String): TelegramConnectionResult {
+        val res = telegramClient.testConnection(token, chatId)
+        log(
+            action = "Telegram Connection Test",
+            detail = res.message,
+            level = if (res.ok) "SUCCESS" else "ERROR"
+        )
+        return res
+    }
+
+    suspend fun exportBackupIndexJson(): String = withContext(Dispatchers.IO) {
+        val settings = prefs.settingsFlow.first()
+        val json = IndexBackupManager.exportToJson(
+            folders = dao.getAllFoldersOnce(),
+            files = dao.getAllFilesOnce(),
+            chunks = dao.getAllChunksOnce(),
+            telegramChatId = settings.telegramChatId
+        )
+        log("Backup Index Exported", "Generated portable JSON index.", "SUCCESS")
+        json
+    }
+
+    suspend fun sendBackupIndexToTelegram(): Result<String> = withContext(Dispatchers.IO) {
+        val settings = prefs.settingsFlow.first()
+        if (!settings.isTelegramConfigured) {
+            return@withContext Result.failure(IllegalStateException("Configure Telegram Bot Token & Chat ID first."))
+        }
+        val json = exportBackupIndexJson()
+        val tempFile = File(previewCacheDir, "telefy_backup_index.json")
+        tempFile.writeText(json)
+        val res = telegramClient.sendDocument(
+            botToken = settings.telegramBotToken,
+            chatId = settings.telegramChatId,
+            file = tempFile,
+            uploadFileName = "telefy_backup_index_${System.currentTimeMillis()}.json",
+            caption = "Telefy Cloud • Metadata & Chunk Index Backup"
+        )
+        tempFile.delete()
+        if (res.ok) {
+            log("Index Sent to Telegram", "Backup index JSON uploaded (msg #${res.messageId ?: 0}).", "SUCCESS")
+            Result.success("Backup index sent to Telegram (file_id: ${res.fileId?.take(14)}...)")
+        } else {
+            log("Index Sync Failed", res.error ?: "Unknown error", "ERROR")
+            Result.failure(IllegalStateException(res.error ?: "Upload failed"))
+        }
+    }
+
+    suspend fun importBackupIndexFromUri(uri: Uri): Result<BackupIndexImportResult> = withContext(Dispatchers.IO) {
+        try {
+            val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                ?: return@withContext Result.failure(IllegalStateException("Could not read JSON file."))
+            importBackupIndexJson(raw)
+        } catch (e: Exception) {
+            log("Index Import Failed", e.localizedMessage ?: "Invalid JSON format", "ERROR")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun importBackupIndexJson(rawJson: String): Result<BackupIndexImportResult> = withContext(Dispatchers.IO) {
+        try {
+            val (folders, files, chunks) = IndexBackupManager.parseFromJson(rawJson)
+            dao.upsertFolders(folders)
+            dao.upsertFiles(files)
+            dao.upsertChunks(chunks)
+            val result = BackupIndexImportResult(folders.size, files.size, chunks.size)
+            log(
+                action = "Backup Index Imported",
+                detail = "Restored ${result.foldersImported} folder(s), ${result.filesImported} file(s), ${result.chunksImported} chunk mapping(s).",
+                level = "SUCCESS"
+            )
+            Result.success(result)
+        } catch (e: Exception) {
+            log("Index Import Failed", e.localizedMessage ?: "Invalid JSON format", "ERROR")
+            Result.failure(e)
+        }
+    }
+
+    // Preferences & Vault Key
+    suspend fun setDarkTheme(enabled: Boolean) = prefs.setDarkTheme(enabled)
+    suspend fun setChunkSizeMb(mb: Int) = prefs.setChunkSizeMb(mb)
+    suspend fun setTelegramCredentials(token: String, chatId: String) {
+        prefs.setTelegramCredentials(token, chatId)
+        log("Telegram Settings Saved", if (token.isNotBlank()) "Telegram Bot API Endpoint enabled." else "Switched to Local Room Fallback Mode.", "INFO")
+    }
+    suspend fun saveTelegramPhoneSession(
+        countryCode: String,
+        phoneNumber: String,
+        apiId: String,
+        apiHash: String,
+        storageTarget: String,
+        accountName: String
+    ) {
+        prefs.saveTelegramPhoneSession(
+            countryCode = countryCode,
+            phoneNumber = phoneNumber,
+            apiId = apiId,
+            apiHash = apiHash,
+            storageTarget = storageTarget,
+            accountName = accountName
+        )
+        log(
+            action = "Telegram Account Connected",
+            detail = "Authenticated ${countryCode.trim()} ${phoneNumber.trim()} -> $storageTarget.",
+            level = "SUCCESS"
+        )
+    }
+    suspend fun setTelegramStorageTarget(target: String) {
+        prefs.setTelegramStorageTarget(target)
+        log("Storage Target Updated", "Telegram destination switched to $target.", "INFO")
+    }
+    suspend fun clearTelegramPhoneSession() {
+        prefs.clearTelegramPhoneSession()
+        log("Telegram Account Disconnected", "Switched Telegram session to disconnected state.", "INFO")
+    }
+    suspend fun setCompressPhotosOnUpload(enabled: Boolean) = prefs.setCompressPhotosOnUpload(enabled)
+    suspend fun setViewMode(mode: String) = prefs.setViewMode(mode)
+    suspend fun setSort(sortBy: String, sortAsc: Boolean) = prefs.setSort(sortBy, sortAsc)
+    suspend fun setVaultAutoLockSeconds(seconds: Int) = prefs.setVaultAutoLockSeconds(seconds)
+
+    suspend fun setupVaultPassphrase(passphrase: String): SecretKey = withContext(Dispatchers.Default) {
+        val salt = VaultCryptoManager.generateSaltBase64()
+        val hash = VaultCryptoManager.hashPassphraseForVerification(passphrase, salt)
+        prefs.setVaultCredentials(hash, salt)
+        log("Private Vault Initialized", "AES-256-GCM key & PBKDF2 verifier created.", "SUCCESS")
+        VaultCryptoManager.deriveAesKey(passphrase, salt)
+    }
+
+    suspend fun unlockVault(passphrase: String): SecretKey? = withContext(Dispatchers.Default) {
+        val settings = prefs.settingsFlow.first()
+        val salt = settings.vaultPinSalt ?: return@withContext null
+        val hash = settings.vaultPinHash ?: return@withContext null
+        val key = VaultCryptoManager.verifyPassphrase(passphrase, salt, hash)
+        if (key != null) {
+            log("Vault Unlocked", "AES-256 session active.", "INFO")
+        } else {
+            log("Vault Unlock Failed", "Invalid PIN/Passphrase attempt.", "WARN")
+        }
+        key
+    }
+
+    fun decryptVaultFileMetadata(file: FileEntity, key: SecretKey): Pair<String, String> {
+        return try {
+            val cipher = file.encryptedMeta ?: return file.name to file.mimeType
+            val iv = file.encryptedMetaIv ?: return file.name to file.mimeType
+            val json = JSONObject(VaultCryptoManager.decryptString(cipher, iv, key))
+            json.optString("name", file.name) to json.optString("mimeType", file.mimeType)
+        } catch (_: Exception) {
+            file.name to file.mimeType
+        }
+    }
+
+    fun cancelTransfer(taskId: String) {
+        cancelledTaskIds.add(taskId)
+    }
+
+    fun clearCompletedTransfers() {
+        _transfers.update { list ->
+            list.filter { it.status == TransferStatus.QUEUED || it.status == TransferStatus.RUNNING }
+        }
+    }
+
+    suspend fun clearActivityLogs() = dao.clearLogs()
+
+    private fun addOrUpdateTask(task: TransferTask) {
+        _transfers.update { current -> listOf(task) + current }
+    }
+
+    private fun updateTask(taskId: String, transform: (TransferTask) -> TransferTask) {
+        _transfers.update { list ->
+            list.map { if (it.id == taskId) transform(it) else it }
+        }
+    }
+
+    suspend fun log(action: String, detail: String, level: String = "INFO", fileId: String? = null) {
+        dao.insertLog(
+            ActivityLogEntity(
+                timestamp = System.currentTimeMillis(),
+                action = action,
+                detail = detail,
+                level = level,
+                fileId = fileId
+            )
+        )
+    }
+}

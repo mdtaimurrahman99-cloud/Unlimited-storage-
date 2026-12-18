@@ -1,0 +1,1067 @@
+package com.example.ui.viewmodel
+
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.cloud.CloudAccountRepository
+import com.example.data.cloud.CloudBackupSnapshot
+import com.example.data.local.ActivityLogEntity
+import com.example.data.local.ChunkEntity
+import com.example.data.local.FileEntity
+import com.example.data.local.FolderEntity
+import com.example.data.preferences.UserSettings
+import com.example.data.repository.TelefyRepository
+import com.example.data.repository.TransferTask
+import com.example.data.telegram.TelegramConnectionResult
+import com.example.ui.utils.FileCategory
+import com.example.ui.utils.Formatters
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+import javax.crypto.SecretKey
+
+enum class MainTab(val label: String) {
+    DRIVE("Buckets"),
+    GALLERY("Photos"),
+    ACTIVITY("Recent"),
+    VAULT("Vault"),
+    SETTINGS("Connection")
+}
+
+enum class DriveFilter(val label: String) {
+    ALL("All"),
+    IMAGES("Images"),
+    VIDEOS("Videos"),
+    DOCS("Docs"),
+    SPLIT("Split Files"),
+    STARRED("Starred"),
+    TRASH("Trash")
+}
+
+data class DisplayFile(
+    val entity: FileEntity,
+    val displayName: String,
+    val displayMime: String,
+    val category: FileCategory
+)
+
+sealed interface PreviewUiState {
+    data object Hidden : PreviewUiState
+    data class Loading(val file: DisplayFile) : PreviewUiState
+    data class Ready(
+        val file: DisplayFile,
+        val localFile: File,
+        val chunks: List<ChunkEntity>,
+        val gallerySiblings: List<DisplayFile> = emptyList()
+    ) : PreviewUiState
+    data class Error(val file: DisplayFile, val message: String) : PreviewUiState
+}
+
+enum class TelegramOtpStep {
+    PHONE_ENTRY,
+    OTP_VERIFY
+}
+
+data class TelegramOtpUiState(
+    val step: TelegramOtpStep = TelegramOtpStep.PHONE_ENTRY,
+    val countryCode: String = "+880",
+    val phoneNumber: String = "",
+    val apiId: String = "",
+    val apiHash: String = "",
+    val storageTarget: String = "Saved Messages",
+    val accountName: String = "",
+    val countdownSeconds: Int = 0,
+    val demoCode: String = "12345",
+    val error: String? = null
+)
+
+data class TelefyUiState(
+    val currentTab: MainTab = MainTab.DRIVE,
+    val currentFolderId: String? = null,
+    val breadcrumbs: List<FolderEntity> = emptyList(),
+    val searchQuery: String = "",
+    val driveFilter: DriveFilter = DriveFilter.ALL,
+    val visibleFolders: List<FolderEntity> = emptyList(),
+    val visibleFiles: List<DisplayFile> = emptyList(),
+    val allFolders: List<FolderEntity> = emptyList(),
+    val galleryTimeline: Map<String, List<DisplayFile>> = emptyMap(),
+    val vaultFiles: List<DisplayFile> = emptyList(),
+    val isVaultUnlocked: Boolean = false,
+    val vaultRemainingSeconds: Int = 0,
+    val vaultError: String? = null,
+    val selectedFolderIds: Set<String> = emptySet(),
+    val selectedFileIds: Set<String> = emptySet(),
+    val transfers: List<TransferTask> = emptyList(),
+    val activeTransferCount: Int = 0,
+    val activityLogs: List<ActivityLogEntity> = emptyList(),
+    val settings: UserSettings = UserSettings(),
+    val totalDriveBytes: Long = 0L,
+    val totalChunksCount: Int = 0,
+    val isTestingTelegram: Boolean = false,
+    val telegramTestResult: TelegramConnectionResult? = null,
+    val telegramOtpState: TelegramOtpUiState = TelegramOtpUiState(),
+    val showTransferSheet: Boolean = false,
+    val previewState: PreviewUiState = PreviewUiState.Hidden,
+    val snackbarMessage: String? = null,
+    val userDisplayName: String = "",
+    val userEmail: String = "",
+    val userPhotoUrl: String? = null,
+    val cloudBackups: List<CloudBackupSnapshot> = emptyList(),
+    val isSyncingCloud: Boolean = false
+) {
+    val isMultiSelectActive: Boolean
+        get() = selectedFolderIds.isNotEmpty() || selectedFileIds.isNotEmpty()
+    val selectedCount: Int
+        get() = selectedFolderIds.size + selectedFileIds.size
+}
+
+class TelefyViewModel(
+    private val appContext: Context,
+    val repository: TelefyRepository,
+    private val cloudRepo: CloudAccountRepository,
+    private val currentUserId: String,
+    private val userDisplayName: String,
+    private val userEmail: String,
+    private val userPhotoUrl: String?
+) : ViewModel() {
+
+    private val _navState = MutableStateFlow(NavSessionState())
+    private val _vaultKey = MutableStateFlow<SecretKey?>(null)
+    private val _vaultCountdown = MutableStateFlow(0)
+    private val _vaultError = MutableStateFlow<String?>(null)
+    private val _previewState = MutableStateFlow<PreviewUiState>(PreviewUiState.Hidden)
+    private val _snackbar = MutableStateFlow<String?>(null)
+    private val _isTestingTelegram = MutableStateFlow(false)
+    private val _telegramTestResult = MutableStateFlow<TelegramConnectionResult?>(null)
+    private val _telegramOtpState = MutableStateFlow(
+        TelegramOtpUiState(accountName = userDisplayName)
+    )
+    private val _showTransferSheet = MutableStateFlow(false)
+    private val _isSyncingCloud = MutableStateFlow(false)
+
+    private var autoLockJob: Job? = null
+    private var otpCountdownJob: Job? = null
+
+    private data class NavSessionState(
+        val currentTab: MainTab = MainTab.DRIVE,
+        val currentFolderId: String? = null,
+        val searchQuery: String = "",
+        val driveFilter: DriveFilter = DriveFilter.ALL,
+        val selectedFolderIds: Set<String> = emptySet(),
+        val selectedFileIds: Set<String> = emptySet()
+    )
+
+    init {
+        viewModelScope.launch {
+            repository.ensureSeededWorkspace()
+            val user = Firebase.auth.currentUser
+            if (user != null && user.uid == currentUserId) {
+                val settings = repository.settingsFlow.first()
+                cloudRepo.syncUserProfile(user, settings.chunkSizeMb)
+            }
+        }
+    }
+
+    private val cloudBackupsFlow = cloudRepo.observeCloudBackups(currentUserId)
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            Log.w("TelefyViewModel", "Error observing cloud backups", firestoreError ?: error)
+            emit(emptyList())
+        }
+
+    private val baseDataFlow = combine(
+        repository.foldersFlow,
+        repository.filesFlow,
+        repository.chunksFlow,
+        repository.activityLogsFlow,
+        repository.settingsFlow
+    ) { folders, files, chunks, logs, settings ->
+        BaseDataBundle(folders, files, chunks, logs, settings)
+    }
+
+    private val sessionFlow = combine(
+        _navState,
+        _vaultKey,
+        _vaultCountdown,
+        _vaultError,
+        repository.transfersFlow,
+        _telegramOtpState
+    ) { arr ->
+        @Suppress("UNCHECKED_CAST")
+        SessionBundle(
+            nav = arr[0] as NavSessionState,
+            vaultKey = arr[1] as SecretKey?,
+            countdown = arr[2] as Int,
+            vaultError = arr[3] as String?,
+            transfers = arr[4] as List<TransferTask>,
+            otpState = arr[5] as TelegramOtpUiState
+        )
+    }
+
+    private val overlayFlow = combine(
+        _previewState,
+        _snackbar,
+        _isTestingTelegram,
+        _telegramTestResult,
+        _showTransferSheet,
+        cloudBackupsFlow,
+        _isSyncingCloud
+    ) { arr ->
+        @Suppress("UNCHECKED_CAST")
+        OverlayBundle(
+            preview = arr[0] as PreviewUiState,
+            snackbar = arr[1] as String?,
+            testingTg = arr[2] as Boolean,
+            tgResult = arr[3] as TelegramConnectionResult?,
+            showTransfers = arr[4] as Boolean,
+            cloudBackups = arr[5] as List<CloudBackupSnapshot>,
+            isSyncingCloud = arr[6] as Boolean
+        )
+    }
+
+    val uiState: StateFlow<TelefyUiState> = combine(
+        baseDataFlow,
+        sessionFlow,
+        overlayFlow
+    ) { base, session, overlay ->
+        val nav = session.nav
+        val settings = base.settings
+        val vaultKey = session.vaultKey
+
+        val folderMap = base.folders.associateBy { it.id }
+        val breadcrumbs = buildBreadcrumbs(nav.currentFolderId, folderMap)
+
+        val isTrashView = nav.driveFilter == DriveFilter.TRASH
+        val isSearchOrGlobalFilter = nav.searchQuery.isNotBlank() || nav.driveFilter != DriveFilter.ALL
+
+        val rawDriveFolders = base.folders.filter { !it.isVault }
+        val visibleFolders = when {
+            isTrashView -> rawDriveFolders.filter { it.isTrashed }
+            nav.driveFilter == DriveFilter.STARRED -> rawDriveFolders.filter { !it.isTrashed && it.isStarred }
+            nav.driveFilter in setOf(DriveFilter.IMAGES, DriveFilter.VIDEOS, DriveFilter.DOCS, DriveFilter.SPLIT) ->
+                emptyList()
+            nav.searchQuery.isNotBlank() ->
+                rawDriveFolders.filter { !it.isTrashed && it.name.contains(nav.searchQuery, ignoreCase = true) }
+            else -> rawDriveFolders.filter { !it.isTrashed && it.parentId == nav.currentFolderId }
+        }.sortedWith(folderComparator(settings.sortBy, settings.sortAsc))
+
+        val driveDisplayFiles = base.files
+            .filter { !it.isVault }
+            .map { entity ->
+                DisplayFile(
+                    entity = entity,
+                    displayName = entity.name,
+                    displayMime = entity.mimeType,
+                    category = Formatters.classifyMime(entity.mimeType, entity.name)
+                )
+            }
+
+        val visibleFiles = driveDisplayFiles.filter { item ->
+            val entity = item.entity
+            if (isTrashView) {
+                entity.isTrashed && (nav.searchQuery.isBlank() || item.displayName.contains(nav.searchQuery, ignoreCase = true))
+            } else if (entity.isTrashed) {
+                false
+            } else {
+                val matchesSearch = nav.searchQuery.isBlank() || item.displayName.contains(nav.searchQuery, ignoreCase = true)
+                val matchesFilter = when (nav.driveFilter) {
+                    DriveFilter.ALL -> isSearchOrGlobalFilter || entity.folderId == nav.currentFolderId
+                    DriveFilter.IMAGES -> item.category == FileCategory.IMAGE
+                    DriveFilter.VIDEOS -> item.category == FileCategory.VIDEO
+                    DriveFilter.DOCS -> item.category in setOf(FileCategory.PDF, FileCategory.TEXT, FileCategory.ARCHIVE)
+                    DriveFilter.SPLIT -> entity.isSplit
+                    DriveFilter.STARRED -> entity.isStarred
+                    DriveFilter.TRASH -> false
+                }
+                matchesSearch && matchesFilter
+            }
+        }.sortedWith(fileComparator(settings.sortBy, settings.sortAsc))
+
+        val galleryItems = driveDisplayFiles
+            .filter { !it.entity.isTrashed && (it.category == FileCategory.IMAGE || it.category == FileCategory.VIDEO) }
+            .sortedByDescending { it.entity.createdAt }
+        val timeline = galleryItems.groupBy { Formatters.timelineGroupLabel(it.entity.createdAt) }
+
+        val vaultFiles = if (vaultKey != null) {
+            base.files.filter { it.isVault && !it.isTrashed }.map { entity ->
+                val (decName, decMime) = repository.decryptVaultFileMetadata(entity, vaultKey)
+                DisplayFile(
+                    entity = entity,
+                    displayName = decName,
+                    displayMime = decMime,
+                    category = Formatters.classifyMime(decMime, decName)
+                )
+            }.sortedByDescending { it.entity.createdAt }
+        } else {
+            emptyList()
+        }
+
+        val activeTransfers = session.transfers.count {
+            it.status == com.example.data.repository.TransferStatus.QUEUED ||
+                it.status == com.example.data.repository.TransferStatus.RUNNING
+        }
+
+        TelefyUiState(
+            currentTab = nav.currentTab,
+            currentFolderId = nav.currentFolderId,
+            breadcrumbs = breadcrumbs,
+            searchQuery = nav.searchQuery,
+            driveFilter = nav.driveFilter,
+            visibleFolders = visibleFolders,
+            visibleFiles = visibleFiles,
+            allFolders = rawDriveFolders.filter { !it.isTrashed },
+            galleryTimeline = timeline,
+            vaultFiles = vaultFiles,
+            isVaultUnlocked = vaultKey != null,
+            vaultRemainingSeconds = session.countdown,
+            vaultError = session.vaultError,
+            selectedFolderIds = nav.selectedFolderIds,
+            selectedFileIds = nav.selectedFileIds,
+            transfers = session.transfers,
+            activeTransferCount = activeTransfers,
+            activityLogs = base.logs,
+            settings = settings,
+            totalDriveBytes = base.files.filter { !it.isTrashed }.sumOf { it.sizeBytes },
+            totalChunksCount = base.chunks.size,
+            isTestingTelegram = overlay.testingTg,
+            telegramTestResult = overlay.tgResult,
+            telegramOtpState = session.otpState,
+            showTransferSheet = overlay.showTransfers,
+            previewState = overlay.preview,
+            snackbarMessage = overlay.snackbar,
+            userDisplayName = userDisplayName,
+            userEmail = userEmail,
+            userPhotoUrl = userPhotoUrl,
+            cloudBackups = overlay.cloudBackups,
+            isSyncingCloud = overlay.isSyncingCloud
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = TelefyUiState()
+    )
+
+    private fun buildBreadcrumbs(currentId: String?, folderMap: Map<String, FolderEntity>): List<FolderEntity> {
+        val list = mutableListOf<FolderEntity>()
+        var cursor = currentId
+        val visited = mutableSetOf<String>()
+        while (cursor != null && visited.add(cursor)) {
+            val folder = folderMap[cursor] ?: break
+            list.add(0, folder)
+            cursor = folder.parentId
+        }
+        return list
+    }
+
+    private fun folderComparator(sortBy: String, asc: Boolean): Comparator<FolderEntity> {
+        val base = when (sortBy) {
+            "DATE" -> compareBy<FolderEntity> { it.updatedAt }
+            else -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+        }
+        return if (asc) base else base.reversed()
+    }
+
+    private fun fileComparator(sortBy: String, asc: Boolean): Comparator<DisplayFile> {
+        val base: Comparator<DisplayFile> = when (sortBy) {
+            "NAME" -> compareBy<DisplayFile, String>(String.CASE_INSENSITIVE_ORDER) { it.displayName }
+            "SIZE" -> compareBy<DisplayFile> { it.entity.sizeBytes }
+            "TYPE" -> compareBy<DisplayFile> { it.category.name }
+            else -> compareBy<DisplayFile> { it.entity.createdAt }
+        }
+        return if (asc) base else base.reversed()
+    }
+
+    // Navigation & Filtering
+    fun selectTab(tab: MainTab) {
+        _navState.update { it.copy(currentTab = tab, selectedFolderIds = emptySet(), selectedFileIds = emptySet()) }
+        if (tab == MainTab.VAULT && _vaultKey.value != null) {
+            touchVaultSession()
+        }
+    }
+
+    fun openFolder(folderId: String?) {
+        _navState.update {
+            it.copy(
+                currentFolderId = folderId,
+                driveFilter = if (it.driveFilter == DriveFilter.TRASH) DriveFilter.ALL else it.driveFilter,
+                selectedFolderIds = emptySet(),
+                selectedFileIds = emptySet()
+            )
+        }
+    }
+
+    fun navigateUpOneFolder(): Boolean {
+        val state = uiState.value
+        if (state.isMultiSelectActive) {
+            clearSelection()
+            return true
+        }
+        if (state.currentTab == MainTab.DRIVE && state.currentFolderId != null) {
+            val parentId = state.breadcrumbs.dropLast(1).lastOrNull()?.id
+            openFolder(parentId)
+            return true
+        }
+        return false
+    }
+
+    fun setSearchQuery(query: String) {
+        _navState.update { it.copy(searchQuery = query) }
+    }
+
+    fun setDriveFilter(filter: DriveFilter) {
+        _navState.update {
+            it.copy(
+                driveFilter = filter,
+                selectedFolderIds = emptySet(),
+                selectedFileIds = emptySet()
+            )
+        }
+    }
+
+    // Multi-select
+    fun toggleFolderSelection(folderId: String) {
+        _navState.update { state ->
+            val next = if (folderId in state.selectedFolderIds) state.selectedFolderIds - folderId else state.selectedFolderIds + folderId
+            state.copy(selectedFolderIds = next)
+        }
+    }
+
+    fun toggleFileSelection(fileId: String) {
+        _navState.update { state ->
+            val next = if (fileId in state.selectedFileIds) state.selectedFileIds - fileId else state.selectedFileIds + fileId
+            state.copy(selectedFileIds = next)
+        }
+    }
+
+    fun selectAllVisible() {
+        val s = uiState.value
+        _navState.update {
+            it.copy(
+                selectedFolderIds = s.visibleFolders.map { f -> f.id }.toSet(),
+                selectedFileIds = s.visibleFiles.map { f -> f.entity.id }.toSet()
+            )
+        }
+    }
+
+    fun clearSelection() {
+        _navState.update { it.copy(selectedFolderIds = emptySet(), selectedFileIds = emptySet()) }
+    }
+
+    // Folder & File CRUD
+    fun createFolder(name: String, colorKey: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            repository.createFolder(name, _navState.value.currentFolderId, colorKey)
+            showMessage("Folder '$name' created")
+        }
+    }
+
+    fun renameFolder(folder: FolderEntity, newName: String, colorKey: String) {
+        if (newName.isBlank()) return
+        viewModelScope.launch {
+            repository.renameFolder(folder, newName, colorKey)
+            showMessage("Folder updated")
+        }
+    }
+
+    fun toggleFolderStar(folder: FolderEntity) {
+        viewModelScope.launch { repository.toggleFolderStar(folder) }
+    }
+
+    fun renameFile(file: DisplayFile, newName: String) {
+        if (newName.isBlank()) return
+        viewModelScope.launch {
+            repository.renameFile(file.entity, newName, _vaultKey.value)
+            showMessage("Renamed to $newName")
+        }
+    }
+
+    fun toggleFileStar(file: DisplayFile) {
+        viewModelScope.launch { repository.toggleFileStar(file.entity) }
+    }
+
+    fun trashSelected() {
+        val state = uiState.value
+        val folders = state.visibleFolders.filter { it.id in state.selectedFolderIds }
+        val files = state.visibleFiles.filter { it.entity.id in state.selectedFileIds }.map { it.entity }
+        clearSelection()
+        viewModelScope.launch {
+            if (folders.isNotEmpty()) repository.trashFolders(folders)
+            if (files.isNotEmpty()) repository.trashFiles(files)
+            showMessage("Moved ${folders.size + files.size} item(s) to Trash")
+        }
+    }
+
+    fun trashSingleFolder(folder: FolderEntity) {
+        viewModelScope.launch {
+            repository.trashFolders(listOf(folder))
+            showMessage("Moved '${folder.name}' to Trash")
+        }
+    }
+
+    fun trashSingleFile(file: DisplayFile) {
+        viewModelScope.launch {
+            repository.trashFiles(listOf(file.entity))
+            showMessage("Moved '${file.displayName}' to Trash")
+        }
+    }
+
+    fun restoreSelected() {
+        val state = uiState.value
+        val folders = state.visibleFolders.filter { it.id in state.selectedFolderIds }
+        val files = state.visibleFiles.filter { it.entity.id in state.selectedFileIds }.map { it.entity }
+        clearSelection()
+        viewModelScope.launch {
+            if (folders.isNotEmpty()) repository.restoreFolders(folders)
+            if (files.isNotEmpty()) repository.restoreFiles(files)
+            showMessage("Restored ${folders.size + files.size} item(s)")
+        }
+    }
+
+    fun restoreSingleFolder(folder: FolderEntity) {
+        viewModelScope.launch {
+            repository.restoreFolders(listOf(folder))
+            showMessage("Restored '${folder.name}'")
+        }
+    }
+
+    fun restoreSingleFile(file: DisplayFile) {
+        viewModelScope.launch {
+            repository.restoreFiles(listOf(file.entity))
+            showMessage("Restored '${file.displayName}'")
+        }
+    }
+
+    fun deletePermanentlySelected() {
+        val state = uiState.value
+        val folders = state.visibleFolders.filter { it.id in state.selectedFolderIds }
+        val files = state.visibleFiles.filter { it.entity.id in state.selectedFileIds }.map { it.entity }
+        clearSelection()
+        viewModelScope.launch {
+            if (folders.isNotEmpty()) repository.deleteFoldersPermanently(folders)
+            files.forEach { repository.deleteFilePermanently(it) }
+            showMessage("Permanently deleted ${folders.size + files.size} item(s)")
+        }
+    }
+
+    fun emptyTrash() {
+        viewModelScope.launch {
+            repository.emptyTrash()
+            showMessage("Trash emptied")
+        }
+    }
+
+    fun starSelected() {
+        val state = uiState.value
+        val folders = state.visibleFolders.filter { it.id in state.selectedFolderIds }
+        val files = state.visibleFiles.filter { it.entity.id in state.selectedFileIds }.map { it.entity }
+        clearSelection()
+        viewModelScope.launch {
+            folders.forEach { if (!it.isStarred) repository.toggleFolderStar(it) }
+            files.forEach { if (!it.isStarred) repository.toggleFileStar(it) }
+            showMessage("Starred ${folders.size + files.size} item(s)")
+        }
+    }
+
+    fun moveSelectedToFolder(targetFolderId: String?) {
+        val state = uiState.value
+        val folders = state.visibleFolders.filter { it.id in state.selectedFolderIds }
+        val files = state.visibleFiles.filter { it.entity.id in state.selectedFileIds }.map { it.entity }
+        clearSelection()
+        viewModelScope.launch {
+            folders.forEach { repository.moveFolder(it, targetFolderId) }
+            if (files.isNotEmpty()) repository.moveFiles(files, targetFolderId)
+            showMessage("Moved ${folders.size + files.size} item(s)")
+        }
+    }
+
+    fun moveSingleFileToFolder(file: DisplayFile, targetFolderId: String?) {
+        viewModelScope.launch {
+            repository.moveFiles(listOf(file.entity), targetFolderId)
+            showMessage("Moved '${file.displayName}'")
+        }
+    }
+
+    // Uploads & Downloads
+    fun uploadFiles(uris: List<Uri>, toVault: Boolean = false) {
+        if (uris.isEmpty()) return
+        if (toVault && _vaultKey.value == null) {
+            showMessage("Unlock Private Vault first")
+            return
+        }
+        viewModelScope.launch {
+            if (toVault) touchVaultSession()
+            repository.uploadUris(
+                uris = uris,
+                targetFolderId = if (toVault) null else _navState.value.currentFolderId,
+                isVault = toVault,
+                vaultKey = if (toVault) _vaultKey.value else null
+            )
+        }
+    }
+
+    fun createTextDocument(name: String, content: String, toVault: Boolean = false) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            repository.createTextFile(
+                fileName = name,
+                content = content,
+                targetFolderId = if (toVault) null else _navState.value.currentFolderId,
+                isVault = toVault,
+                vaultKey = if (toVault) _vaultKey.value else null
+            )
+            showMessage("Saved '$name'")
+        }
+    }
+
+    fun openPreview(file: DisplayFile, siblings: List<DisplayFile> = emptyList()) {
+        _previewState.value = PreviewUiState.Loading(file)
+        if (file.entity.isVault) touchVaultSession()
+        viewModelScope.launch {
+            try {
+                val localFile = repository.reassembleFileForPreview(
+                    file = file.entity,
+                    resolvedName = file.displayName,
+                    vaultKey = _vaultKey.value
+                )
+                val chunks = repository.chunksFlow.first().filter { it.fileId == file.entity.id }
+                _previewState.value = PreviewUiState.Ready(
+                    file = file,
+                    localFile = localFile,
+                    chunks = chunks,
+                    gallerySiblings = siblings
+                )
+            } catch (e: Exception) {
+                _previewState.value = PreviewUiState.Error(
+                    file = file,
+                    message = e.localizedMessage ?: "Failed to load file preview"
+                )
+            }
+        }
+    }
+
+    fun closePreview() {
+        _previewState.value = PreviewUiState.Hidden
+    }
+
+    fun exportFileToUri(file: DisplayFile, destUri: Uri) {
+        viewModelScope.launch {
+            try {
+                repository.exportReassembledFileToUri(file.entity, file.displayName, destUri, _vaultKey.value)
+                showMessage("Exported '${file.displayName}'")
+            } catch (e: Exception) {
+                showMessage("Export failed: ${e.localizedMessage}")
+            }
+        }
+    }
+
+    // Vault Actions
+    fun setupVaultPassphrase(passphrase: String) {
+        if (passphrase.length < 4) {
+            _vaultError.value = "Use at least 4 characters or digits"
+            return
+        }
+        viewModelScope.launch {
+            val key = repository.setupVaultPassphrase(passphrase)
+            _vaultKey.value = key
+            _vaultError.value = null
+            startAutoLockTimer()
+            showMessage("Private Vault activated with AES-256-GCM")
+        }
+    }
+
+    fun unlockVault(passphrase: String) {
+        viewModelScope.launch {
+            val key = repository.unlockVault(passphrase)
+            if (key != null) {
+                _vaultKey.value = key
+                _vaultError.value = null
+                startAutoLockTimer()
+            } else {
+                _vaultError.value = "Incorrect PIN or passphrase"
+            }
+        }
+    }
+
+    fun lockVaultNow() {
+        autoLockJob?.cancel()
+        _vaultKey.value = null
+        _vaultCountdown.value = 0
+        _vaultError.value = null
+        val currentPreview = _previewState.value
+        if (currentPreview is PreviewUiState.Ready && currentPreview.file.entity.isVault) {
+            _previewState.value = PreviewUiState.Hidden
+        }
+    }
+
+    fun touchVaultSession() {
+        if (_vaultKey.value != null) startAutoLockTimer()
+    }
+
+    private fun startAutoLockTimer() {
+        autoLockJob?.cancel()
+        val timeout = uiState.value.settings.vaultAutoLockSeconds
+        if (timeout <= 0) {
+            _vaultCountdown.value = 0
+            return
+        }
+        autoLockJob = viewModelScope.launch {
+            var remaining = timeout
+            _vaultCountdown.value = remaining
+            while (remaining > 0 && _vaultKey.value != null) {
+                delay(1000L)
+                remaining--
+                _vaultCountdown.value = remaining
+            }
+            if (_vaultKey.value != null && remaining == 0) {
+                lockVaultNow()
+                showMessage("Private Vault auto-locked")
+            }
+        }
+    }
+
+    fun moveFileToVault(file: DisplayFile) {
+        val key = _vaultKey.value
+        if (key == null) {
+            showMessage("Unlock Private Vault in Vault tab first")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                repository.moveFileToVault(file.entity, key)
+                showMessage("Encrypted '${file.displayName}' into Vault")
+            } catch (e: Exception) {
+                showMessage("Encryption failed: ${e.localizedMessage}")
+            }
+        }
+    }
+
+    fun removeFileFromVault(file: DisplayFile) {
+        val key = _vaultKey.value ?: return
+        viewModelScope.launch {
+            try {
+                repository.removeFileFromVault(file.entity, file.displayName, file.displayMime, key)
+                showMessage("Restored '${file.displayName}' to Drive")
+            } catch (e: Exception) {
+                showMessage("Decryption failed: ${e.localizedMessage}")
+            }
+        }
+    }
+
+    fun deleteVaultFile(file: DisplayFile) {
+        viewModelScope.launch {
+            repository.deleteFilePermanently(file.entity)
+            showMessage("Deleted '${file.displayName}' from Vault")
+        }
+    }
+
+    // Settings, Telegram & Backup
+    fun toggleDarkTheme(enabled: Boolean) {
+        viewModelScope.launch { repository.setDarkTheme(enabled) }
+    }
+
+    fun setChunkSizeMb(mb: Int) {
+        viewModelScope.launch {
+            repository.setChunkSizeMb(mb)
+            showMessage("Chunk threshold set to $mb MB")
+        }
+    }
+
+    fun setViewMode(mode: String) {
+        viewModelScope.launch { repository.setViewMode(mode) }
+    }
+
+    fun setSort(sortBy: String, sortAsc: Boolean) {
+        viewModelScope.launch { repository.setSort(sortBy, sortAsc) }
+    }
+
+    fun setVaultAutoLockSeconds(seconds: Int) {
+        viewModelScope.launch {
+            repository.setVaultAutoLockSeconds(seconds)
+            if (_vaultKey.value != null) startAutoLockTimer()
+        }
+    }
+
+    fun saveTelegramCredentials(token: String, chatId: String) {
+        viewModelScope.launch {
+            repository.setTelegramCredentials(token, chatId)
+            showMessage(if (token.isNotBlank()) "Telegram API endpoint saved" else "Switched to Local Room Storage")
+        }
+    }
+
+    fun testTelegramConnection(token: String, chatId: String) {
+        viewModelScope.launch {
+            _isTestingTelegram.value = true
+            _telegramTestResult.value = null
+            val res = repository.testTelegramConnection(token, chatId)
+            _telegramTestResult.value = res
+            _isTestingTelegram.value = false
+        }
+    }
+
+    fun sendTelegramOtp(
+        countryCode: String,
+        phoneNumber: String,
+        apiId: String,
+        apiHash: String,
+        storageTarget: String,
+        accountName: String
+    ) {
+        val cleanPhone = phoneNumber.filter { it.isDigit() || it == ' ' || it == '-' }.trim()
+        val digitsOnly = cleanPhone.filter { it.isDigit() }
+        if (digitsOnly.length < 6) {
+            _telegramOtpState.update {
+                it.copy(error = "Enter a valid phone number (at least 6 digits).")
+            }
+            return
+        }
+        val cleanCode = countryCode.trim().ifBlank { "+880" }.let { if (it.startsWith("+")) it else "+$it" }
+        _telegramOtpState.update {
+            it.copy(
+                step = TelegramOtpStep.OTP_VERIFY,
+                countryCode = cleanCode,
+                phoneNumber = cleanPhone,
+                apiId = apiId.trim(),
+                apiHash = apiHash.trim(),
+                storageTarget = storageTarget.ifBlank { "Saved Messages" },
+                accountName = accountName.trim().ifBlank { userDisplayName.ifBlank { "Telegram User" } },
+                demoCode = "12345",
+                error = null
+            )
+        }
+        startOtpCountdown()
+        showMessage("OTP sent to $cleanCode $cleanPhone (Demo OTP: 12345)")
+    }
+
+    fun verifyTelegramOtp(codeInput: String) {
+        val clean = codeInput.filter { it.isDigit() }
+        val current = _telegramOtpState.value
+        if (clean.length != 5) {
+            _telegramOtpState.update { it.copy(error = "Enter the 5-digit OTP code.") }
+            return
+        }
+        if (clean != current.demoCode && clean != "12345") {
+            _telegramOtpState.update { it.copy(error = "Invalid code. Use 12345 for Demo OTP.") }
+            return
+        }
+        otpCountdownJob?.cancel()
+        viewModelScope.launch {
+            repository.saveTelegramPhoneSession(
+                countryCode = current.countryCode,
+                phoneNumber = current.phoneNumber,
+                apiId = current.apiId,
+                apiHash = current.apiHash,
+                storageTarget = current.storageTarget,
+                accountName = current.accountName
+            )
+            _telegramOtpState.update {
+                it.copy(step = TelegramOtpStep.PHONE_ENTRY, countdownSeconds = 0, error = null)
+            }
+            showMessage("Telegram connected (${current.storageTarget})")
+        }
+    }
+
+    fun resendTelegramOtp() {
+        val current = _telegramOtpState.value
+        startOtpCountdown()
+        _telegramOtpState.update { it.copy(error = null) }
+        showMessage("OTP resent to ${current.countryCode} ${current.phoneNumber} (Demo: 12345)")
+    }
+
+    fun editTelegramPhone() {
+        otpCountdownJob?.cancel()
+        _telegramOtpState.update {
+            it.copy(step = TelegramOtpStep.PHONE_ENTRY, countdownSeconds = 0, error = null)
+        }
+    }
+
+    fun switchTelegramStorageTarget(target: String) {
+        viewModelScope.launch {
+            repository.setTelegramStorageTarget(target)
+            showMessage("Telegram target set to $target")
+        }
+    }
+
+    fun logoutTelegramAccount() {
+        otpCountdownJob?.cancel()
+        viewModelScope.launch {
+            repository.clearTelegramPhoneSession()
+            _telegramOtpState.update {
+                it.copy(step = TelegramOtpStep.PHONE_ENTRY, countdownSeconds = 0, error = null)
+            }
+            showMessage("Signed out of Telegram account")
+        }
+    }
+
+    fun setCompressPhotosOnUpload(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setCompressPhotosOnUpload(enabled)
+            showMessage(if (enabled) "Auto photo compression enabled" else "Uploading full-resolution photos")
+        }
+    }
+
+    private fun startOtpCountdown() {
+        otpCountdownJob?.cancel()
+        otpCountdownJob = viewModelScope.launch {
+            var remaining = 60
+            _telegramOtpState.update { it.copy(countdownSeconds = remaining) }
+            while (remaining > 0) {
+                delay(1000L)
+                remaining--
+                _telegramOtpState.update { it.copy(countdownSeconds = remaining) }
+            }
+        }
+    }
+
+    fun exportBackupIndexToUri(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val json = repository.exportBackupIndexJson()
+                appContext.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                }
+                showMessage("Backup index JSON exported")
+            } catch (e: Exception) {
+                showMessage("Export failed: ${e.localizedMessage}")
+            }
+        }
+    }
+
+    fun syncWorkspaceToGoogleCloud(label: String = "Telefy Cloud Snapshot") {
+        viewModelScope.launch {
+            _isSyncingCloud.value = true
+            try {
+                val json = repository.exportBackupIndexJson()
+                val folders = repository.foldersFlow.first()
+                val files = repository.filesFlow.first()
+                val res = cloudRepo.saveCloudBackup(
+                    label = label,
+                    folderCount = folders.size,
+                    fileCount = files.size,
+                    indexJson = json
+                )
+                res.onSuccess {
+                    repository.log("Google Cloud Sync", "Saved snapshot ($label) to Firestore.", "SUCCESS")
+                    showMessage("Workspace synced to Google Cloud")
+                }
+                res.onFailure { err ->
+                    showMessage(err.localizedMessage ?: "Cloud sync failed")
+                }
+            } finally {
+                _isSyncingCloud.value = false
+            }
+        }
+    }
+
+    fun restoreCloudBackup(snapshot: CloudBackupSnapshot) {
+        viewModelScope.launch {
+            val res = repository.importBackupIndexJson(snapshot.indexJson)
+            res.onSuccess {
+                showMessage("Restored ${it.foldersImported} folders & ${it.filesImported} files from cloud")
+            }
+            res.onFailure {
+                showMessage("Cloud restore failed: ${it.localizedMessage}")
+            }
+        }
+    }
+
+    fun deleteCloudBackup(backupId: String) {
+        viewModelScope.launch {
+            cloudRepo.deleteCloudBackup(backupId)
+                .onSuccess { showMessage("Cloud snapshot deleted") }
+                .onFailure { showMessage(it.localizedMessage ?: "Failed to delete snapshot") }
+        }
+    }
+
+    fun sendBackupIndexToTelegram() {
+        viewModelScope.launch {
+            val res = repository.sendBackupIndexToTelegram()
+            res.onSuccess { showMessage(it) }
+            res.onFailure { showMessage(it.localizedMessage ?: "Failed to send index") }
+        }
+    }
+
+    fun importBackupIndexFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val res = repository.importBackupIndexFromUri(uri)
+            res.onSuccess {
+                showMessage("Restored ${it.foldersImported} folders & ${it.filesImported} files")
+            }
+            res.onFailure {
+                showMessage("Import failed: ${it.localizedMessage}")
+            }
+        }
+    }
+
+    fun setShowTransferSheet(visible: Boolean) {
+        _showTransferSheet.value = visible
+    }
+
+    fun cancelTransfer(taskId: String) {
+        repository.cancelTransfer(taskId)
+    }
+
+    fun clearCompletedTransfers() {
+        repository.clearCompletedTransfers()
+    }
+
+    fun clearActivityLogs() {
+        viewModelScope.launch {
+            repository.clearActivityLogs()
+            showMessage("Activity log cleared")
+        }
+    }
+
+    fun showMessage(msg: String) {
+        _snackbar.value = msg
+    }
+
+    fun clearSnackbar() {
+        _snackbar.value = null
+    }
+
+    private data class BaseDataBundle(
+        val folders: List<FolderEntity>,
+        val files: List<FileEntity>,
+        val chunks: List<ChunkEntity>,
+        val logs: List<ActivityLogEntity>,
+        val settings: UserSettings
+    )
+
+    private data class SessionBundle(
+        val nav: NavSessionState,
+        val vaultKey: SecretKey?,
+        val countdown: Int,
+        val vaultError: String?,
+        val transfers: List<TransferTask>,
+        val otpState: TelegramOtpUiState
+    )
+
+    private data class OverlayBundle(
+        val preview: PreviewUiState,
+        val snackbar: String?,
+        val testingTg: Boolean,
+        val tgResult: TelegramConnectionResult?,
+        val showTransfers: Boolean,
+        val cloudBackups: List<CloudBackupSnapshot>,
+        val isSyncingCloud: Boolean
+    )
+}

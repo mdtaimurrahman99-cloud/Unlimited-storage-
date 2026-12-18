@@ -1,0 +1,6 @@
+{
+  "name": "Telefy Cloud",
+  "description": "Mobile-first Cloud Drive & File Manager with Telegram Bot storage, 2GB+ file chunking, Gallery timeline, and AES-256 Private Vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

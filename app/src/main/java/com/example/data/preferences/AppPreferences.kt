@@ -1,0 +1,180 @@
+package com.example.data.preferences
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "telefy_prefs")
+
+data class UserSettings(
+    val isDarkTheme: Boolean = true,
+    val chunkSizeMb: Int = 20,
+    val telegramBotToken: String = "",
+    val telegramChatId: String = "",
+    val telegramCountryCode: String = "+880",
+    val telegramPhoneNumber: String = "",
+    val telegramApiId: String = "",
+    val telegramApiHash: String = "",
+    val telegramStorageTarget: String = "Saved Messages",
+    val telegramAccountName: String = "",
+    val telegramSessionConnected: Boolean = false,
+    val compressPhotosOnUpload: Boolean = true,
+    val vaultPinHash: String? = null,
+    val vaultPinSalt: String? = null,
+    val vaultAutoLockSeconds: Int = 60,
+    val viewMode: String = "GRID",
+    val sortBy: String = "DATE",
+    val sortAsc: Boolean = false,
+    val isSeeded: Boolean = false
+) {
+    val isTelegramConfigured: Boolean
+        get() = telegramBotToken.isNotBlank() && telegramChatId.isNotBlank()
+
+    val isVaultConfigured: Boolean
+        get() = !vaultPinHash.isNullOrBlank() && !vaultPinSalt.isNullOrBlank()
+
+    val formattedTelegramPhone: String
+        get() = listOf(telegramCountryCode.trim(), telegramPhoneNumber.trim())
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+}
+
+class AppPreferences(private val context: Context) {
+
+    private object Keys {
+        val DARK_THEME = booleanPreferencesKey("dark_theme")
+        val CHUNK_SIZE_MB = intPreferencesKey("chunk_size_mb")
+        val TELEGRAM_TOKEN = stringPreferencesKey("telegram_bot_token")
+        val TELEGRAM_CHAT_ID = stringPreferencesKey("telegram_chat_id")
+        val TG_COUNTRY_CODE = stringPreferencesKey("tg_country_code")
+        val TG_PHONE_NUMBER = stringPreferencesKey("tg_phone_number")
+        val TG_API_ID = stringPreferencesKey("tg_api_id")
+        val TG_API_HASH = stringPreferencesKey("tg_api_hash")
+        val TG_STORAGE_TARGET = stringPreferencesKey("tg_storage_target")
+        val TG_ACCOUNT_NAME = stringPreferencesKey("tg_account_name")
+        val TG_SESSION_CONNECTED = booleanPreferencesKey("tg_session_connected")
+        val COMPRESS_PHOTOS = booleanPreferencesKey("compress_photos")
+        val VAULT_PIN_HASH = stringPreferencesKey("vault_pin_hash")
+        val VAULT_PIN_SALT = stringPreferencesKey("vault_pin_salt")
+        val VAULT_AUTO_LOCK_SEC = intPreferencesKey("vault_auto_lock_sec")
+        val VIEW_MODE = stringPreferencesKey("view_mode")
+        val SORT_BY = stringPreferencesKey("sort_by")
+        val SORT_ASC = booleanPreferencesKey("sort_asc")
+        val IS_SEEDED = booleanPreferencesKey("is_seeded")
+    }
+
+    val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
+        UserSettings(
+            isDarkTheme = prefs[Keys.DARK_THEME] ?: true,
+            chunkSizeMb = prefs[Keys.CHUNK_SIZE_MB] ?: 20,
+            telegramBotToken = prefs[Keys.TELEGRAM_TOKEN] ?: "",
+            telegramChatId = prefs[Keys.TELEGRAM_CHAT_ID] ?: "",
+            telegramCountryCode = prefs[Keys.TG_COUNTRY_CODE] ?: "+880",
+            telegramPhoneNumber = prefs[Keys.TG_PHONE_NUMBER] ?: "",
+            telegramApiId = prefs[Keys.TG_API_ID] ?: "",
+            telegramApiHash = prefs[Keys.TG_API_HASH] ?: "",
+            telegramStorageTarget = prefs[Keys.TG_STORAGE_TARGET] ?: "Saved Messages",
+            telegramAccountName = prefs[Keys.TG_ACCOUNT_NAME] ?: "",
+            telegramSessionConnected = prefs[Keys.TG_SESSION_CONNECTED] ?: false,
+            compressPhotosOnUpload = prefs[Keys.COMPRESS_PHOTOS] ?: true,
+            vaultPinHash = prefs[Keys.VAULT_PIN_HASH],
+            vaultPinSalt = prefs[Keys.VAULT_PIN_SALT],
+            vaultAutoLockSeconds = prefs[Keys.VAULT_AUTO_LOCK_SEC] ?: 60,
+            viewMode = prefs[Keys.VIEW_MODE] ?: "GRID",
+            sortBy = prefs[Keys.SORT_BY] ?: "DATE",
+            sortAsc = prefs[Keys.SORT_ASC] ?: false,
+            isSeeded = prefs[Keys.IS_SEEDED] ?: false
+        )
+    }
+
+    suspend fun setDarkTheme(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.DARK_THEME] = enabled }
+    }
+
+    suspend fun setChunkSizeMb(sizeMb: Int) {
+        context.dataStore.edit { it[Keys.CHUNK_SIZE_MB] = sizeMb }
+    }
+
+    suspend fun setTelegramCredentials(token: String, chatId: String) {
+        context.dataStore.edit {
+            it[Keys.TELEGRAM_TOKEN] = token.trim()
+            it[Keys.TELEGRAM_CHAT_ID] = chatId.trim()
+        }
+    }
+
+    suspend fun saveTelegramPhoneSession(
+        countryCode: String,
+        phoneNumber: String,
+        apiId: String,
+        apiHash: String,
+        storageTarget: String,
+        accountName: String
+    ) {
+        context.dataStore.edit {
+            it[Keys.TG_COUNTRY_CODE] = countryCode.trim()
+            it[Keys.TG_PHONE_NUMBER] = phoneNumber.trim()
+            it[Keys.TG_API_ID] = apiId.trim()
+            it[Keys.TG_API_HASH] = apiHash.trim()
+            it[Keys.TG_STORAGE_TARGET] = storageTarget.trim().ifBlank { "Saved Messages" }
+            it[Keys.TG_ACCOUNT_NAME] = accountName.trim().ifBlank { "Telegram User" }
+            it[Keys.TG_SESSION_CONNECTED] = true
+        }
+    }
+
+    suspend fun setTelegramStorageTarget(storageTarget: String) {
+        context.dataStore.edit {
+            it[Keys.TG_STORAGE_TARGET] = storageTarget
+        }
+    }
+
+    suspend fun clearTelegramPhoneSession() {
+        context.dataStore.edit {
+            it[Keys.TG_SESSION_CONNECTED] = false
+            it.remove(Keys.TG_ACCOUNT_NAME)
+        }
+    }
+
+    suspend fun setCompressPhotosOnUpload(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.COMPRESS_PHOTOS] = enabled }
+    }
+
+    suspend fun setVaultCredentials(pinHash: String, pinSalt: String) {
+        context.dataStore.edit {
+            it[Keys.VAULT_PIN_HASH] = pinHash
+            it[Keys.VAULT_PIN_SALT] = pinSalt
+        }
+    }
+
+    suspend fun clearVaultCredentials() {
+        context.dataStore.edit {
+            it.remove(Keys.VAULT_PIN_HASH)
+            it.remove(Keys.VAULT_PIN_SALT)
+        }
+    }
+
+    suspend fun setVaultAutoLockSeconds(seconds: Int) {
+        context.dataStore.edit { it[Keys.VAULT_AUTO_LOCK_SEC] = seconds }
+    }
+
+    suspend fun setViewMode(mode: String) {
+        context.dataStore.edit { it[Keys.VIEW_MODE] = mode }
+    }
+
+    suspend fun setSort(sortBy: String, sortAsc: Boolean) {
+        context.dataStore.edit {
+            it[Keys.SORT_BY] = sortBy
+            it[Keys.SORT_ASC] = sortAsc
+        }
+    }
+
+    suspend fun setSeeded(seeded: Boolean) {
+        context.dataStore.edit { it[Keys.IS_SEEDED] = seeded }
+    }
+}
