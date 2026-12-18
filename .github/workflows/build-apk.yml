@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -38,9 +41,22 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --no-daemon
 
+      - name: Prepare APK file
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          cp "$APK_PATH" TelefyCloud-debug.apk
+
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: TelefyCloud-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: TelefyCloud-debug.apk
           if-no-files-found: error
+
+      - name: Publish APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "apk-v1.${{ github.run_number }}" TelefyCloud-debug.apk \
+            --title "Telefy Cloud APK (Build #${{ github.run_number }})" \
+            --notes "Automatically built Telefy Cloud Android APK."
