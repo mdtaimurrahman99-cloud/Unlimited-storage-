@@ -106,9 +106,9 @@ fun VaultScreen(
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "AES-256-GCM Vault Unlocked",
+                            text = "Locked Folder Unlocked",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.SemiBold
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Rounded.Timer, null, modifier = Modifier.size(14.dp))
@@ -186,9 +186,9 @@ fun VaultScreen(
                             tint = EmeraldTertiary,
                             modifier = Modifier.size(54.dp)
                         )
-                        Text("Private Vault is Empty", style = MaterialTheme.typography.titleLarge)
+                        Text("Locked Folder is empty", style = MaterialTheme.typography.titleLarge)
                         Text(
-                            text = "Files added here have both their binary chunks and filenames sealed with client-side AES-256-GCM encryption.",
+                            text = "Move private photos and files here to protect them behind your PIN with AES-256-GCM encryption.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -320,14 +320,14 @@ private fun VaultLockGate(
                 )
 
                 Text(
-                    text = if (isConfigured) "Private Vault Locked" else "Create Private Vault PIN",
+                    text = if (isConfigured) "Locked Folder" else "Set up Locked Folder",
                     style = MaterialTheme.typography.headlineSmall
                 )
                 Text(
                     text = if (isConfigured) {
-                        "Enter your PIN or passphrase to derive the 256-bit AES-GCM key locally."
+                        "Enter your PIN or passphrase to unlock private photos & encrypted files."
                     } else {
-                        "Encrypt sensitive files & filenames client-side with PBKDF2-HMAC-SHA256 + AES-256-GCM."
+                        "Create a PIN to hide and encrypt sensitive photos with AES-256-GCM."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -391,7 +391,7 @@ private fun VaultLockGate(
                 ) {
                     Icon(Icons.Rounded.LockOpen, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text(if (isConfigured) "Unlock Private Vault" else "Initialize AES-256 Vault")
+                    Text(if (isConfigured) "Unlock Locked Folder" else "Enable Locked Folder")
                 }
             }
         }

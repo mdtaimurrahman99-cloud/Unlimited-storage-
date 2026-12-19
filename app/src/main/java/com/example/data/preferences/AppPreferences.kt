@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.map
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "telefy_prefs")
 
 data class UserSettings(
-    val isDarkTheme: Boolean = true,
+    val isDarkTheme: Boolean = false,
     val chunkSizeMb: Int = 20,
     val telegramBotToken: String = "",
     val telegramChatId: String = "",
@@ -30,9 +30,11 @@ data class UserSettings(
     val vaultPinSalt: String? = null,
     val vaultAutoLockSeconds: Int = 60,
     val viewMode: String = "GRID",
+    val galleryColumns: Int = 3,
     val sortBy: String = "DATE",
     val sortAsc: Boolean = false,
-    val isSeeded: Boolean = false
+    val isSeeded: Boolean = false,
+    val samplePhotosSeededV2: Boolean = false
 ) {
     val isTelegramConfigured: Boolean
         get() = telegramBotToken.isNotBlank() && telegramChatId.isNotBlank()
@@ -65,14 +67,16 @@ class AppPreferences(private val context: Context) {
         val VAULT_PIN_SALT = stringPreferencesKey("vault_pin_salt")
         val VAULT_AUTO_LOCK_SEC = intPreferencesKey("vault_auto_lock_sec")
         val VIEW_MODE = stringPreferencesKey("view_mode")
+        val GALLERY_COLUMNS = intPreferencesKey("gallery_columns")
         val SORT_BY = stringPreferencesKey("sort_by")
         val SORT_ASC = booleanPreferencesKey("sort_asc")
         val IS_SEEDED = booleanPreferencesKey("is_seeded")
+        val SAMPLE_PHOTOS_V2 = booleanPreferencesKey("sample_photos_v2")
     }
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
         UserSettings(
-            isDarkTheme = prefs[Keys.DARK_THEME] ?: true,
+            isDarkTheme = prefs[Keys.DARK_THEME] ?: false,
             chunkSizeMb = prefs[Keys.CHUNK_SIZE_MB] ?: 20,
             telegramBotToken = prefs[Keys.TELEGRAM_TOKEN] ?: "",
             telegramChatId = prefs[Keys.TELEGRAM_CHAT_ID] ?: "",
@@ -88,9 +92,11 @@ class AppPreferences(private val context: Context) {
             vaultPinSalt = prefs[Keys.VAULT_PIN_SALT],
             vaultAutoLockSeconds = prefs[Keys.VAULT_AUTO_LOCK_SEC] ?: 60,
             viewMode = prefs[Keys.VIEW_MODE] ?: "GRID",
+            galleryColumns = prefs[Keys.GALLERY_COLUMNS] ?: 3,
             sortBy = prefs[Keys.SORT_BY] ?: "DATE",
             sortAsc = prefs[Keys.SORT_ASC] ?: false,
-            isSeeded = prefs[Keys.IS_SEEDED] ?: false
+            isSeeded = prefs[Keys.IS_SEEDED] ?: false,
+            samplePhotosSeededV2 = prefs[Keys.SAMPLE_PHOTOS_V2] ?: false
         )
     }
 
@@ -176,5 +182,13 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setSeeded(seeded: Boolean) {
         context.dataStore.edit { it[Keys.IS_SEEDED] = seeded }
+    }
+
+    suspend fun setGalleryColumns(columns: Int) {
+        context.dataStore.edit { it[Keys.GALLERY_COLUMNS] = columns.coerceIn(2, 4) }
+    }
+
+    suspend fun setSamplePhotosSeededV2(seeded: Boolean) {
+        context.dataStore.edit { it[Keys.SAMPLE_PHOTOS_V2] = seeded }
     }
 }

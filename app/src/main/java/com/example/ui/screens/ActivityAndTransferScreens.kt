@@ -336,3 +336,22 @@ fun TransferQueueBottomSheet(
         }
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ActivityBottomSheet(
+    state: TelefyUiState,
+    viewModel: TelefyViewModel,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(480.dp)
+        ) {
+            ActivityScreen(state = state, viewModel = viewModel)
+        }
+    }
+}
+

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaPlayer
@@ -7,6 +8,9 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.widget.MediaController
 import android.widget.VideoView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -20,8 +24,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -33,26 +39,36 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.NavigateBefore
 import androidx.compose.material.icons.automirrored.rounded.NavigateNext
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -66,18 +82,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.example.data.local.ChunkEntity
 import com.example.ui.components.GlassSurfaceCard
@@ -98,134 +119,301 @@ fun MediaPreviewModal(
     previewState: PreviewUiState,
     onClose: () -> Unit,
     onNavigateSibling: (DisplayFile) -> Unit,
-    onExportFile: (DisplayFile) -> Unit
+    onExportFile: (DisplayFile) -> Unit,
+    onToggleFavorite: (DisplayFile) -> Unit,
+    onToggleArchive: (DisplayFile) -> Unit,
+    onMoveToVault: (DisplayFile) -> Unit,
+    onTrashFile: (DisplayFile) -> Unit,
+    onUpdateCaption: (DisplayFile, String) -> Unit,
+    onSaveEditedPhoto: (DisplayFile, ByteArray) -> Unit
 ) {
     if (previewState is PreviewUiState.Hidden) return
 
+    val context = LocalContext.current
+    var showChrome by remember { mutableStateOf(true) }
     var showInfoSheet by remember { mutableStateOf(false) }
+    var showEditorDialog by remember { mutableStateOf(false) }
+    var overflowOpen by remember { mutableStateOf(false) }
+
+    val currentFile = when (previewState) {
+        is PreviewUiState.Loading -> previewState.file
+        is PreviewUiState.Ready -> previewState.file
+        is PreviewUiState.Error -> previewState.file
+        PreviewUiState.Hidden -> null
+    }
+    val isImmersiveMedia = currentFile?.category == FileCategory.IMAGE || currentFile?.category == FileCategory.VIDEO
 
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
-        val currentFile = when (previewState) {
-            is PreviewUiState.Loading -> previewState.file
-            is PreviewUiState.Ready -> previewState.file
-            is PreviewUiState.Error -> previewState.file
-            PreviewUiState.Hidden -> null
-        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(if (isImmersiveMedia) Color.Black else MaterialTheme.colorScheme.background)
+        ) {
+            // Content Canvas
+            when (previewState) {
+                is PreviewUiState.Loading -> {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(color = if (isImmersiveMedia) Color.White else MaterialTheme.colorScheme.primary)
+                        Text(
+                            text = "Opening ${previewState.file.displayName}...",
+                            color = if (isImmersiveMedia) Color.White else MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                }
 
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
-            topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
-                    ),
-                    navigationIcon = {
-                        IconButton(onClick = onClose) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Close preview")
-                        }
-                    },
-                    title = {
-                        Column {
-                            Text(
-                                text = currentFile?.displayName ?: "",
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            currentFile?.let {
-                                Text(
-                                    text = "${Formatters.formatBytes(it.entity.sizeBytes)} • ${it.entity.chunkCount} part(s)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                is PreviewUiState.Error -> {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("Preview Unavailable", style = MaterialTheme.typography.titleLarge, color = Color.White)
+                        Text(
+                            text = previewState.message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+
+                is PreviewUiState.Ready -> {
+                    when (previewState.file.category) {
+                        FileCategory.IMAGE -> ZoomableImagePreview(
+                            file = previewState.localFile,
+                            contentDescription = previewState.file.displayName,
+                            siblings = previewState.gallerySiblings,
+                            currentId = previewState.file.entity.id,
+                            showChrome = showChrome,
+                            onSingleTap = { showChrome = !showChrome },
+                            onNavigateSibling = onNavigateSibling
+                        )
+                        FileCategory.VIDEO -> VideoPlayerPreview(localFile = previewState.localFile)
+                        FileCategory.AUDIO -> AudioPlayerPreview(
+                            fileName = previewState.file.displayName,
+                            localFile = previewState.localFile
+                        )
+                        FileCategory.PDF -> PdfPreview(
+                            localFile = previewState.localFile,
+                            modifier = Modifier.padding(top = 72.dp, bottom = 84.dp)
+                        )
+                        FileCategory.TEXT -> TextCodePreview(
+                            localFile = previewState.localFile,
+                            modifier = Modifier.padding(top = 72.dp, bottom = 84.dp)
+                        )
+                        else -> GenericBinaryPreview(
+                            file = previewState.file,
+                            onExport = { onExportFile(previewState.file) }
+                        )
+                    }
+                }
+
+                PreviewUiState.Hidden -> Unit
+            }
+
+            // Google Photos Top Floating Overlay Bar
+            AnimatedVisibility(
+                visible = showChrome || !isImmersiveMedia,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.TopCenter)
+            ) {
+                val fg = if (isImmersiveMedia) Color.White else MaterialTheme.colorScheme.onSurface
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            if (isImmersiveMedia) {
+                                Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent))
+                            } else {
+                                Brush.verticalGradient(
+                                    listOf(
+                                        MaterialTheme.colorScheme.surface,
+                                        MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)
+                                    )
                                 )
                             }
+                        )
+                        .statusBarsPadding()
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Close", tint = fg)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = currentFile?.displayName ?: "",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = fg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        currentFile?.let {
+                            Text(
+                                text = Formatters.formatDateTime(it.entity.createdAt),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = fg.copy(alpha = 0.8f),
+                                maxLines = 1
+                            )
                         }
-                    },
-                    actions = {
-                        if (previewState is PreviewUiState.Ready) {
-                            IconButton(onClick = { showInfoSheet = true }) {
-                                Icon(Icons.Rounded.Info, contentDescription = "File & Chunk Info")
+                    }
+                    if (previewState is PreviewUiState.Ready) {
+                        IconButton(onClick = { onToggleFavorite(previewState.file) }) {
+                            Icon(
+                                imageVector = if (previewState.file.entity.isStarred) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = "Favorite",
+                                tint = if (previewState.file.entity.isStarred) Color(0xFFFF6B81) else fg
+                            )
+                        }
+                        Box {
+                            IconButton(onClick = { overflowOpen = true }) {
+                                Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = fg)
                             }
-                            IconButton(onClick = { onExportFile(previewState.file) }) {
-                                Icon(Icons.Rounded.Download, contentDescription = "Export file")
+                            DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("Save / Export") },
+                                    leadingIcon = { Icon(Icons.Rounded.Download, null) },
+                                    onClick = { overflowOpen = false; onExportFile(previewState.file) }
+                                )
+                                if (!previewState.file.entity.isVault) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (previewState.file.entity.isArchived) "Unarchive" else "Move to Archive") },
+                                        leadingIcon = { Icon(Icons.Rounded.Archive, null) },
+                                        onClick = { overflowOpen = false; onToggleArchive(previewState.file) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Move to Locked Folder") },
+                                        leadingIcon = { Icon(Icons.Rounded.Lock, null) },
+                                        onClick = { overflowOpen = false; onMoveToVault(previewState.file) }
+                                    )
+                                }
                             }
                         }
+                    }
+                }
+            }
+
+            // Google Photos Bottom Action Bar
+            AnimatedVisibility(
+                visible = (showChrome || !isImmersiveMedia) && previewState is PreviewUiState.Ready,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                if (previewState is PreviewUiState.Ready) {
+                    val fg = if (isImmersiveMedia) Color.White else MaterialTheme.colorScheme.onSurface
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                if (isImmersiveMedia) {
+                                    Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f)))
+                                } else {
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                                            MaterialTheme.colorScheme.surface
+                                        )
+                                    )
+                                }
+                            )
+                            .navigationBarsPadding()
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ViewerBottomAction(
+                            icon = Icons.Rounded.Share,
+                            label = "Share",
+                            tint = fg,
+                            onClick = {
+                                runCatching {
+                                    val authority = "${context.packageName}.fileprovider"
+                                    val uri = FileProvider.getUriForFile(context, authority, previewState.localFile)
+                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = previewState.file.displayMime.ifBlank { "*/*" }
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(sendIntent, "Share via"))
+                                }
+                            }
+                        )
+                        if (previewState.file.category == FileCategory.IMAGE && !previewState.file.entity.isVault) {
+                            ViewerBottomAction(
+                                icon = Icons.Rounded.Tune,
+                                label = "Edit",
+                                tint = fg,
+                                onClick = { showEditorDialog = true }
+                            )
+                        }
+                        ViewerBottomAction(
+                            icon = Icons.Rounded.Info,
+                            label = "Info",
+                            tint = fg,
+                            onClick = { showInfoSheet = true }
+                        )
+                        ViewerBottomAction(
+                            icon = Icons.Rounded.Delete,
+                            label = "Delete",
+                            tint = fg,
+                            onClick = {
+                                onTrashFile(previewState.file)
+                                onClose()
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (previewState is PreviewUiState.Ready && showInfoSheet) {
+                FileMetadataBottomSheet(
+                    file = previewState.file,
+                    chunks = previewState.chunks,
+                    onUpdateCaption = { onUpdateCaption(previewState.file, it) },
+                    onDismiss = { showInfoSheet = false }
+                )
+            }
+
+            if (previewState is PreviewUiState.Ready && showEditorDialog) {
+                PhotoEditorDialog(
+                    imageFile = previewState.localFile,
+                    onDismiss = { showEditorDialog = false },
+                    onSaveCopy = { editedBytes ->
+                        onSaveEditedPhoto(previewState.file, editedBytes)
                     }
                 )
             }
-        ) { innerPadding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
-                when (previewState) {
-                    is PreviewUiState.Loading -> {
-                        Column(
-                            modifier = Modifier.align(Alignment.Center),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            CircularProgressIndicator()
-                            Text("Reassembling ${previewState.file.entity.chunkCount} chunk(s)...")
-                        }
-                    }
-
-                    is PreviewUiState.Error -> {
-                        Column(
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text("Preview Unavailable", style = MaterialTheme.typography.titleLarge)
-                            Text(
-                                text = previewState.message,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        }
-                    }
-
-                    is PreviewUiState.Ready -> {
-                        when (previewState.file.category) {
-                            FileCategory.IMAGE -> ZoomableImagePreview(
-                                file = previewState.localFile,
-                                contentDescription = previewState.file.displayName,
-                                siblings = previewState.gallerySiblings,
-                                currentId = previewState.file.entity.id,
-                                onNavigateSibling = onNavigateSibling
-                            )
-                            FileCategory.VIDEO -> VideoPlayerPreview(localFile = previewState.localFile)
-                            FileCategory.AUDIO -> AudioPlayerPreview(
-                                fileName = previewState.file.displayName,
-                                localFile = previewState.localFile
-                            )
-                            FileCategory.PDF -> PdfPreview(localFile = previewState.localFile)
-                            FileCategory.TEXT -> TextCodePreview(localFile = previewState.localFile)
-                            else -> GenericBinaryPreview(
-                                file = previewState.file,
-                                onExport = { onExportFile(previewState.file) }
-                            )
-                        }
-
-                        if (showInfoSheet) {
-                            FileMetadataBottomSheet(
-                                file = previewState.file,
-                                chunks = previewState.chunks,
-                                onDismiss = { showInfoSheet = false }
-                            )
-                        }
-                    }
-
-                    PreviewUiState.Hidden -> Unit
-                }
-            }
         }
+    }
+}
+
+@Composable
+private fun ViewerBottomAction(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+    ) {
+        IconButton(onClick = onClick) {
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
+        }
+        Text(text = label, style = MaterialTheme.typography.labelSmall, color = tint)
     }
 }
 
@@ -235,6 +423,8 @@ private fun ZoomableImagePreview(
     contentDescription: String,
     siblings: List<DisplayFile>,
     currentId: String,
+    showChrome: Boolean,
+    onSingleTap: () -> Unit,
     onNavigateSibling: (DisplayFile) -> Unit
 ) {
     var scale by remember(file.absolutePath) { mutableFloatStateOf(1f) }
@@ -253,6 +443,7 @@ private fun ZoomableImagePreview(
             }
             .pointerInput(file.absolutePath) {
                 detectTapGestures(
+                    onTap = { onSingleTap() },
                     onDoubleTap = {
                         if (scale > 1.2f) {
                             scale = 1f
@@ -279,20 +470,20 @@ private fun ZoomableImagePreview(
                 )
         )
 
-        if (siblings.size > 1) {
+        if (showChrome && siblings.size > 1) {
             val idx = siblings.indexOfFirst { it.entity.id == currentId }
             if (idx > 0) {
                 Surface(
                     onClick = { onNavigateSibling(siblings[idx - 1]) },
                     shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.55f),
+                    color = Color.Black.copy(alpha = 0.5f),
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .padding(12.dp)
                 ) {
                     Icon(
                         Icons.AutoMirrored.Rounded.NavigateBefore,
-                        contentDescription = "Previous media",
+                        contentDescription = "Previous",
                         tint = Color.White,
                         modifier = Modifier.padding(10.dp)
                     )
@@ -302,14 +493,14 @@ private fun ZoomableImagePreview(
                 Surface(
                     onClick = { onNavigateSibling(siblings[idx + 1]) },
                     shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.55f),
+                    color = Color.Black.copy(alpha = 0.5f),
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .padding(12.dp)
                 ) {
                     Icon(
                         Icons.AutoMirrored.Rounded.NavigateNext,
-                        contentDescription = "Next media",
+                        contentDescription = "Next",
                         tint = Color.White,
                         modifier = Modifier.padding(10.dp)
                     )
@@ -417,11 +608,12 @@ private fun AudioPlayerPreview(fileName: String, localFile: File) {
                             player.start()
                             isPlaying = true
                         }
-                    }
+                    },
+                    shape = CircleShape
                 ) {
                     Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null)
                     Spacer(Modifier.width(8.dp))
-                    Text(if (isPlaying) "Pause" else "Play Audio")
+                    Text(if (isPlaying) "Pause" else "Play")
                 }
             }
         }
@@ -430,13 +622,11 @@ private fun AudioPlayerPreview(fileName: String, localFile: File) {
 
 private fun formatMillis(ms: Int): String {
     val totalSec = ms / 1000
-    val mins = totalSec / 60
-    val secs = totalSec % 60
-    return "%d:%02d".format(mins, secs)
+    return "%d:%02d".format(totalSec / 60, totalSec % 60)
 }
 
 @Composable
-private fun PdfPreview(localFile: File) {
+private fun PdfPreview(localFile: File, modifier: Modifier = Modifier) {
     var pages by remember(localFile.absolutePath) { mutableStateOf<List<Bitmap>>(emptyList()) }
     var loading by remember(localFile.absolutePath) { mutableStateOf(true) }
 
@@ -469,16 +659,16 @@ private fun PdfPreview(localFile: File) {
     }
 
     if (loading) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
         }
     } else if (pages.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("Unable to render PDF pages.")
         }
     } else {
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -491,7 +681,7 @@ private fun PdfPreview(localFile: File) {
                         contentScale = ContentScale.FillWidth,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(14.dp))
                     )
                 }
             }
@@ -500,7 +690,7 @@ private fun PdfPreview(localFile: File) {
 }
 
 @Composable
-private fun TextCodePreview(localFile: File) {
+private fun TextCodePreview(localFile: File, modifier: Modifier = Modifier) {
     val clipboard = LocalClipboardManager.current
     var text by remember(localFile.absolutePath) { mutableStateOf("") }
 
@@ -516,25 +706,25 @@ private fun TextCodePreview(localFile: File) {
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(modifier = modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.End
         ) {
-            Button(onClick = { clipboard.setText(AnnotatedString(text)) }) {
+            OutlinedButton(onClick = { clipboard.setText(AnnotatedString(text)) }, shape = CircleShape) {
                 Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Copy Text")
+                Text("Copy")
             }
         }
         Surface(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant
         ) {
             Text(
                 text = text,
@@ -571,13 +761,13 @@ private fun GenericBinaryPreview(file: DisplayFile, onExport: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "Stored across ${file.entity.chunkCount} chunk(s). Export to reassemble into a single original file.",
+                    text = "Stored across ${file.entity.chunkCount} chunk(s). Export to merge into a single file.",
                     style = MaterialTheme.typography.bodyMedium
                 )
-                Button(onClick = onExport) {
+                Button(onClick = onExport, shape = CircleShape) {
                     Icon(Icons.Rounded.Download, null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Reassemble & Export File")
+                    Text("Merge & Export")
                 }
             }
         }
@@ -589,8 +779,13 @@ private fun GenericBinaryPreview(file: DisplayFile, onExport: () -> Unit) {
 private fun FileMetadataBottomSheet(
     file: DisplayFile,
     chunks: List<ChunkEntity>,
+    onUpdateCaption: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    var captionText by remember(file.entity.id, file.entity.caption) {
+        mutableStateOf(file.entity.caption)
+    }
+
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -603,28 +798,77 @@ private fun FileMetadataBottomSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("File & Chunk Details", style = MaterialTheme.typography.titleLarge)
+                Text("Details", style = MaterialTheme.typography.headlineSmall)
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close")
                 }
             }
-            Text("Storage Mode: ${file.entity.storageMode}", style = MaterialTheme.typography.bodyMedium)
-            Text("SHA-256: ${file.entity.sha256.take(24)}...", style = MaterialTheme.typography.labelSmall)
-            if (file.entity.telegramFileId != null) {
-                Text("Telegram file_id: ${file.entity.telegramFileId}", style = MaterialTheme.typography.labelSmall)
-                Text("Telegram message_id: ${file.entity.telegramMessageId ?: "-"}", style = MaterialTheme.typography.labelSmall)
+
+            // Google Photos Caption / Description Box
+            OutlinedTextField(
+                value = captionText,
+                onValueChange = { captionText = it },
+                label = { Text("Add a description") },
+                placeholder = { Text("Write a note about this memory...") },
+                leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                trailingIcon = {
+                    if (captionText != file.entity.caption) {
+                        Button(
+                            onClick = { onUpdateCaption(captionText) },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Text("Save")
+                        }
+                    }
+                },
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(file.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "${Formatters.formatBytes(file.entity.sizeBytes)} • ${file.displayMime}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "Backed up: ${Formatters.formatDateTime(file.entity.createdAt)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "Storage: ${file.entity.storageMode} • SHA-256 ${file.entity.sha256.take(18)}...",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (file.entity.telegramFileId != null) {
+                        Text(
+                            "Telegram file_id: ${file.entity.telegramFileId}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
             }
+
             Text("Chunks (${chunks.size})", style = MaterialTheme.typography.titleMedium)
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(180.dp),
+                    .height(140.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 itemsIndexed(chunks) { _, chunk ->
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
@@ -633,7 +877,7 @@ private fun FileMetadataBottomSheet(
                                 style = MaterialTheme.typography.labelLarge
                             )
                             Text(
-                                text = chunk.telegramFileId?.let { "TG file_id: ${it.take(22)}..." } ?: "Stored in Local Cache",
+                                text = chunk.telegramFileId?.let { "Telegram: ${it.take(22)}..." } ?: "Local Cache",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

@@ -9,6 +9,9 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
 import android.net.Uri
+import android.graphics.Rect
+import android.graphics.RectF
+import com.example.R
 import com.example.data.backup.BackupIndexImportResult
 import com.example.data.backup.IndexBackupManager
 import com.example.data.crypto.VaultCryptoManager
@@ -88,83 +91,120 @@ class TelefyRepository(
 
     suspend fun ensureSeededWorkspace() = withContext(Dispatchers.IO) {
         val settings = prefs.settingsFlow.first()
-        if (settings.isSeeded) return@withContext
+        var cameraFolderId: String? = null
 
-        val existingFolders = dao.getAllFoldersOnce()
-        val existingFiles = dao.getAllFilesOnce()
-        if (existingFolders.isEmpty() && existingFiles.isEmpty()) {
-            val now = System.currentTimeMillis()
-            val docsFolderId = UUID.randomUUID().toString()
-            val mediaFolderId = UUID.randomUUID().toString()
-            val wallpapersFolderId = UUID.randomUUID().toString()
-            val archiveFolderId = UUID.randomUUID().toString()
+        if (!settings.isSeeded) {
+            val existingFolders = dao.getAllFoldersOnce()
+            val existingFiles = dao.getAllFilesOnce()
+            if (existingFolders.isEmpty() && existingFiles.isEmpty()) {
+                val now = System.currentTimeMillis()
+                val docsFolderId = UUID.randomUUID().toString()
+                val mediaFolderId = UUID.randomUUID().toString()
+                val wallpapersFolderId = UUID.randomUUID().toString()
+                val archiveFolderId = UUID.randomUUID().toString()
+                cameraFolderId = mediaFolderId
 
-            dao.upsertFolders(
-                listOf(
-                    FolderEntity(id = mediaFolderId, name = "Camera Backup", colorKey = "amber", isStarred = true, createdAt = now - 86_400_000L, updatedAt = now),
-                    FolderEntity(id = wallpapersFolderId, name = "Wallpapers", colorKey = "cyan", createdAt = now - 64_800_000L, updatedAt = now),
-                    FolderEntity(id = docsFolderId, name = "Notes & Scans", colorKey = "indigo", isStarred = true, createdAt = now - 43_200_000L, updatedAt = now),
-                    FolderEntity(id = archiveFolderId, name = "Split Archives", colorKey = "emerald", createdAt = now - 21_600_000L, updatedAt = now)
+                dao.upsertFolders(
+                    listOf(
+                        FolderEntity(id = mediaFolderId, name = "Camera Backup", colorKey = "amber", isStarred = true, createdAt = now - 86_400_000L, updatedAt = now),
+                        FolderEntity(id = wallpapersFolderId, name = "Wallpapers", colorKey = "cyan", createdAt = now - 64_800_000L, updatedAt = now),
+                        FolderEntity(id = docsFolderId, name = "Notes & Scans", colorKey = "indigo", isStarred = true, createdAt = now - 43_200_000L, updatedAt = now),
+                        FolderEntity(id = archiveFolderId, name = "Split Archives", colorKey = "emerald", createdAt = now - 21_600_000L, updatedAt = now)
+                    )
                 )
-            )
 
-            // Seed a real readable Markdown guide & sample visual poster so preview/gallery/chunking work immediately
-            val readmeContent = """
-                # Telefy Cloud — Quick Start Guide
-                
-                Welcome to **Telefy Cloud**, your mobile-first Cloud Drive & Encrypted Vault.
-                
-                ## Storage Modes
-                - **Local Fallback Mode** (Active by default): Every folder, file chunk, and vault entry is persisted locally on-device with Room + buffered file chunking.
-                - **Telegram Bot Cloud Mode**: Enter your Bot Token & Channel ID in **Settings** to stream chunks directly via Telegram `sendDocument` and store returned `file_id` & `message_id`.
-                
-                ## Large File Chunking (2GB+ Ready)
-                Files larger than your selected chunk threshold (default **20 MB** for Telegram Bot API compatibility) are automatically sliced into sequential `.part` chunks using 64 KB buffered streaming and reassembled seamlessly on download.
-                
-                ## Private Vault (AES-256-GCM)
-                Set a PIN/Passphrase in the **Vault** tab to encrypt both file contents and metadata client-side using PBKDF2-HMAC-SHA256 + AES-256-GCM.
-            """.trimIndent().toByteArray(Charsets.UTF_8)
+                val readmeContent = """
+                    # Telefy Photos — Quick Start Guide
+                    
+                    Welcome to **Telefy Photos**, your Google Photos–style gallery, backup drive, and encrypted Locked Folder.
+                    
+                    ## Key Features
+                    - **Photos Timeline & Memories**: Browse your photos & videos chronologically with auto-generated Memory stories.
+                    - **Photo Editor**: Tap any photo -> **Edit** for filters, Enhance, Brightness, Contrast, Saturation, Warmth, Rotate & Flip.
+                    - **Collections**: Favorites, Locked Folder (AES-256-GCM), Archive, Trash, Albums, and Collage Maker.
+                    - **Search**: Filter instantly by Photos, Videos, Favorites, Documents, Split Files, or dates.
+                    - **Telegram Sync & Chunking**: Connect Telegram Phone + OTP or Bot API in the Connection tab for 2GB+ split backup.
+                """.trimIndent().toByteArray(Charsets.UTF_8)
 
-            saveRawBytesAsFile(
-                name = "Welcome_to_Telefy.md",
-                mimeType = "text/markdown",
-                bytes = readmeContent,
-                folderId = docsFolderId,
-                chunkSizeBytes = 20L * 1024L * 1024L,
-                isStarred = true,
-                createdAt = now - 3_600_000L
-            )
+                saveRawBytesAsFile(
+                    name = "Welcome_to_Telefy.md",
+                    mimeType = "text/markdown",
+                    bytes = readmeContent,
+                    folderId = docsFolderId,
+                    chunkSizeBytes = 20L * 1024L * 1024L,
+                    isStarred = true,
+                    caption = "Quick guide to Telefy Photos & Telegram backup",
+                    createdAt = now - 3_600_000L
+                )
 
-            val sampleBannerBytes = createStarterImageBytes()
-            saveRawBytesAsFile(
-                name = "Telefy_Workspace_Backdrop.png",
-                mimeType = "image/png",
-                bytes = sampleBannerBytes,
-                folderId = mediaFolderId,
-                chunkSizeBytes = 20L * 1024L * 1024L,
-                isStarred = false,
-                createdAt = now - 1_800_000L
-            )
+                val splitPayload = ByteArray(320 * 1024) { idx -> (idx % 251).toByte() }
+                saveRawBytesAsFile(
+                    name = "Sample_MultiPart_Backup.bin",
+                    mimeType = "application/octet-stream",
+                    bytes = splitPayload,
+                    folderId = archiveFolderId,
+                    chunkSizeBytes = 128L * 1024L,
+                    isStarred = false,
+                    createdAt = now - 900_000L
+                )
 
-            // Seed a sample multi-part split archive (split into 3 real chunks at 128 KB threshold)
-            val splitPayload = ByteArray(320 * 1024) { idx -> (idx % 251).toByte() }
-            saveRawBytesAsFile(
-                name = "Sample_MultiPart_Backup.bin",
-                mimeType = "application/octet-stream",
-                bytes = splitPayload,
-                folderId = archiveFolderId,
-                chunkSizeBytes = 128L * 1024L,
-                isStarred = false,
-                createdAt = now - 900_000L
-            )
-
-            log(
-                action = "Workspace Initialized",
-                detail = "Ready in Local Fallback Mode with starter folders & sample files.",
-                level = "INFO"
-            )
+                log(
+                    action = "Workspace Initialized",
+                    detail = "Ready in Local Storage mode with albums & starter sample files.",
+                    level = "INFO"
+                )
+            }
+            prefs.setSeeded(true)
         }
-        prefs.setSeeded(true)
+
+        if (!settings.samplePhotosSeededV2) {
+            val allFolders = dao.getAllFoldersOnce()
+            val targetAlbum = cameraFolderId
+                ?: allFolders.firstOrNull { !it.isVault && !it.isTrashed && it.name.contains("Camera", ignoreCase = true) }?.id
+                ?: allFolders.firstOrNull { !it.isVault && !it.isTrashed }?.id
+            val wallpaperAlbum = allFolders.firstOrNull { !it.isVault && !it.isTrashed && it.name.contains("Wallpaper", ignoreCase = true) }?.id
+                ?: targetAlbum
+
+            val now = System.currentTimeMillis()
+            val existingNames = dao.getAllFilesOnce().map { it.name }.toSet()
+
+            val starterPhotos = listOf(
+                Triple(R.drawable.img_memory_sunset, "Golden_Coast_Sunset.jpg", Triple(targetAlbum, true, "Golden hour walk by the ocean waves")),
+                Triple(R.drawable.img_memory_nature, "Alpine_Lake_Sunrise.jpg", Triple(wallpaperAlbum, true, "Misty morning reflections at the emerald lake")),
+                Triple(R.drawable.img_memory_city, "Rooftop_Twilight_Cafe.jpg", Triple(targetAlbum, false, "Evening lights with friends above the skyline"))
+            )
+
+            starterPhotos.forEachIndexed { idx, (resId, fileName, meta) ->
+                if (fileName !in existingNames) {
+                    val bytes = readDrawableBytes(resId)
+                    if (bytes != null) {
+                        saveRawBytesAsFile(
+                            name = fileName,
+                            mimeType = "image/jpeg",
+                            bytes = bytes,
+                            folderId = meta.first,
+                            chunkSizeBytes = 20L * 1024L * 1024L,
+                            isStarred = meta.second,
+                            caption = meta.third,
+                            createdAt = when (idx) {
+                                0 -> now - 600_000L
+                                1 -> now - 86_400_000L - 1_200_000L
+                                else -> now - 3 * 86_400_000L
+                            }
+                        )
+                    }
+                }
+            }
+            prefs.setSamplePhotosSeededV2(true)
+        }
+    }
+
+    private fun readDrawableBytes(resId: Int): ByteArray? {
+        return try {
+            context.resources.openRawResource(resId).use { it.readBytes() }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun createStarterImageBytes(): ByteArray {
@@ -208,8 +248,9 @@ class TelefyRepository(
         folderId: String?,
         chunkSizeBytes: Long,
         isStarred: Boolean = false,
+        caption: String = "",
         createdAt: Long = System.currentTimeMillis()
-    ) {
+    ): FileEntity {
         val fileId = UUID.randomUUID().toString()
         val fileDir = File(chunksRootDir, fileId).apply { mkdirs() }
         val totalSize = bytes.size.toLong()
@@ -246,11 +287,13 @@ class TelefyRepository(
             chunkSizeBytes = chunkSizeBytes,
             storageMode = "LOCAL_FALLBACK",
             sha256 = VaultCryptoManager.sha256Hex(bytes),
+            caption = caption,
             createdAt = createdAt,
             updatedAt = createdAt
         )
         dao.upsertFile(fileEntity)
         dao.upsertChunks(chunks)
+        return fileEntity
     }
 
     suspend fun uploadUris(
@@ -998,6 +1041,134 @@ class TelefyRepository(
     suspend fun toggleFileStar(file: FileEntity) {
         dao.upsertFile(file.copy(isStarred = !file.isStarred, updatedAt = System.currentTimeMillis()))
     }
+
+    suspend fun archiveFiles(files: List<FileEntity>, archived: Boolean) {
+        val now = System.currentTimeMillis()
+        files.forEach { dao.upsertFile(it.copy(isArchived = archived, updatedAt = now)) }
+        log(
+            action = if (archived) "Moved to Archive" else "Unarchived",
+            detail = "${files.size} item(s) ${if (archived) "archived from Photos timeline" else "restored to Photos timeline"}.",
+            level = "INFO"
+        )
+    }
+
+    suspend fun updateFileCaption(file: FileEntity, caption: String) {
+        dao.upsertFile(file.copy(caption = caption.trim(), updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun saveEditedPhotoBytes(
+        originalFile: FileEntity,
+        editedBytes: ByteArray
+    ): FileEntity = withContext(Dispatchers.IO) {
+        val baseName = originalFile.name.substringBeforeLast('.', originalFile.name)
+        val newName = "${baseName}_edited_${System.currentTimeMillis() % 10000}.jpg"
+        val saved = saveRawBytesAsFile(
+            name = newName,
+            mimeType = "image/jpeg",
+            bytes = editedBytes,
+            folderId = originalFile.folderId,
+            chunkSizeBytes = 20L * 1024L * 1024L,
+            isStarred = originalFile.isStarred,
+            caption = originalFile.caption,
+            createdAt = System.currentTimeMillis()
+        )
+        log("Photo Edited", "Saved edited copy '$newName' (${Formatters.formatBytes(editedBytes.size.toLong())}).", "SUCCESS", saved.id)
+        saved
+    }
+
+    suspend fun createCollageFromFiles(files: List<FileEntity>): Result<FileEntity> = withContext(Dispatchers.IO) {
+        try {
+            val selected = files.take(4)
+            if (selected.size < 2) {
+                return@withContext Result.failure(IllegalArgumentException("Select at least 2 photos to create a collage."))
+            }
+            val bitmaps = mutableListOf<Bitmap>()
+            for (entity in selected) {
+                val part = File(chunksRootDir, "${entity.id}/part_000.bin")
+                if (part.exists()) {
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                    BitmapFactory.decodeFile(part.absolutePath, opts)?.let { bitmaps.add(it) }
+                }
+            }
+            if (bitmaps.size < 2) {
+                bitmaps.forEach { it.recycle() }
+                return@withContext Result.failure(IllegalStateException("Could not decode enough local photos for collage."))
+            }
+
+            val size = 1440
+            val gap = 18
+            val bg = Color.parseColor("#FFFFFF")
+            val canvasBmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(canvasBmp)
+            canvas.drawColor(bg)
+
+            val slots: List<RectF> = when (bitmaps.size) {
+                2 -> listOf(
+                    RectF(gap.toFloat(), gap.toFloat(), (size / 2f) - gap / 2f, (size - gap).toFloat()),
+                    RectF((size / 2f) + gap / 2f, gap.toFloat(), (size - gap).toFloat(), (size - gap).toFloat())
+                )
+                3 -> listOf(
+                    RectF(gap.toFloat(), gap.toFloat(), (size / 2f) - gap / 2f, (size - gap).toFloat()),
+                    RectF((size / 2f) + gap / 2f, gap.toFloat(), (size - gap).toFloat(), (size / 2f) - gap / 2f),
+                    RectF((size / 2f) + gap / 2f, (size / 2f) + gap / 2f, (size - gap).toFloat(), (size - gap).toFloat())
+                )
+                else -> listOf(
+                    RectF(gap.toFloat(), gap.toFloat(), (size / 2f) - gap / 2f, (size / 2f) - gap / 2f),
+                    RectF((size / 2f) + gap / 2f, gap.toFloat(), (size - gap).toFloat(), (size / 2f) - gap / 2f),
+                    RectF(gap.toFloat(), (size / 2f) + gap / 2f, (size / 2f) - gap / 2f, (size - gap).toFloat()),
+                    RectF((size / 2f) + gap / 2f, (size / 2f) + gap / 2f, (size - gap).toFloat(), (size - gap).toFloat())
+                )
+            }
+
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            slots.forEachIndexed { idx, dst ->
+                val srcBmp = bitmaps[idx]
+                val srcRatio = srcBmp.width.toFloat() / srcBmp.height.toFloat()
+                val dstRatio = dst.width() / dst.height()
+                val srcRect = if (srcRatio > dstRatio) {
+                    val cropW = (srcBmp.height * dstRatio).toInt()
+                    val left = (srcBmp.width - cropW) / 2
+                    Rect(left, 0, left + cropW, srcBmp.height)
+                } else {
+                    val cropH = (srcBmp.width / dstRatio).toInt()
+                    val top = (srcBmp.height - cropH) / 2
+                    Rect(0, top, srcBmp.width, top + cropH)
+                }
+                canvas.save()
+                val path = android.graphics.Path().apply {
+                    addRoundRect(dst, 28f, 28f, android.graphics.Path.Direction.CW)
+                }
+                canvas.clipPath(path)
+                canvas.drawBitmap(srcBmp, srcRect, dst, paint)
+                canvas.restore()
+            }
+            bitmaps.forEach { it.recycle() }
+
+            val bytes = ByteArrayOutputStream().use { out ->
+                canvasBmp.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                canvasBmp.recycle()
+                out.toByteArray()
+            }
+
+            val collageName = "Collage_${System.currentTimeMillis() % 100000}.jpg"
+            val saved = saveRawBytesAsFile(
+                name = collageName,
+                mimeType = "image/jpeg",
+                bytes = bytes,
+                folderId = selected.first().folderId,
+                chunkSizeBytes = 20L * 1024L * 1024L,
+                isStarred = true,
+                caption = "Created from ${selected.size} photos",
+                createdAt = System.currentTimeMillis()
+            )
+            log("Collage Created", "Built '$collageName' from ${selected.size} photos.", "SUCCESS", saved.id)
+            Result.success(saved)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setGalleryColumns(columns: Int) = prefs.setGalleryColumns(columns)
 
     suspend fun moveFiles(files: List<FileEntity>, targetFolderId: String?) {
         val now = System.currentTimeMillis()

@@ -10,6 +10,7 @@ import com.example.data.local.FileEntity
 import com.example.data.local.FolderEntity
 import com.example.data.preferences.UserSettings
 import com.example.data.repository.TelefyRepository
+import com.example.data.repository.TransferStatus
 import com.example.data.repository.TransferTask
 import com.example.data.telegram.TelegramConnectionResult
 import com.example.ui.utils.FileCategory
@@ -28,20 +29,21 @@ import java.io.File
 import javax.crypto.SecretKey
 
 enum class MainTab(val label: String) {
-    DRIVE("Buckets"),
     GALLERY("Photos"),
-    ACTIVITY("Recent"),
-    VAULT("Vault"),
-    SETTINGS("Connection")
+    DRIVE("Collections"),
+    SEARCH("Search"),
+    VAULT("Locked"),
+    SETTINGS("Backup")
 }
 
 enum class DriveFilter(val label: String) {
     ALL("All"),
-    IMAGES("Images"),
+    IMAGES("Photos"),
     VIDEOS("Videos"),
     DOCS("Docs"),
     SPLIT("Split Files"),
-    STARRED("Starred"),
+    STARRED("Favorites"),
+    ARCHIVE("Archive"),
     TRASH("Trash")
 }
 
@@ -50,6 +52,13 @@ data class DisplayFile(
     val displayName: String,
     val displayMime: String,
     val category: FileCategory
+)
+
+data class MemoryHighlight(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val items: List<DisplayFile>
 )
 
 sealed interface PreviewUiState {
@@ -83,7 +92,7 @@ data class TelegramOtpUiState(
 )
 
 data class TelefyUiState(
-    val currentTab: MainTab = MainTab.DRIVE,
+    val currentTab: MainTab = MainTab.GALLERY,
     val currentFolderId: String? = null,
     val breadcrumbs: List<FolderEntity> = emptyList(),
     val searchQuery: String = "",
@@ -91,13 +100,31 @@ data class TelefyUiState(
     val visibleFolders: List<FolderEntity> = emptyList(),
     val visibleFiles: List<DisplayFile> = emptyList(),
     val allFolders: List<FolderEntity> = emptyList(),
+    val allDriveFiles: List<DisplayFile> = emptyList(),
+    val allMediaFiles: List<DisplayFile> = emptyList(),
     val galleryTimeline: Map<String, List<DisplayFile>> = emptyMap(),
+    val memories: List<MemoryHighlight> = emptyList(),
+    val activeMemory: MemoryHighlight? = null,
+    val favoritesCount: Int = 0,
+    val archivedCount: Int = 0,
+    val trashedCount: Int = 0,
+    val vaultCount: Int = 0,
+    val photosCount: Int = 0,
+    val videosCount: Int = 0,
+    val docsCount: Int = 0,
+    val photosBytes: Long = 0L,
+    val videosBytes: Long = 0L,
+    val docsBytes: Long = 0L,
+    val vaultBytes: Long = 0L,
+    val folderCoverMap: Map<String, FileEntity> = emptyMap(),
+    val folderItemCountMap: Map<String, Int> = emptyMap(),
     val vaultFiles: List<DisplayFile> = emptyList(),
     val isVaultUnlocked: Boolean = false,
     val vaultRemainingSeconds: Int = 0,
     val vaultError: String? = null,
     val selectedFolderIds: Set<String> = emptySet(),
     val selectedFileIds: Set<String> = emptySet(),
+    val selectedGalleryIds: Set<String> = emptySet(),
     val transfers: List<TransferTask> = emptyList(),
     val activeTransferCount: Int = 0,
     val activityLogs: List<ActivityLogEntity> = emptyList(),
@@ -108,6 +135,8 @@ data class TelefyUiState(
     val telegramTestResult: TelegramConnectionResult? = null,
     val telegramOtpState: TelegramOtpUiState = TelegramOtpUiState(),
     val showTransferSheet: Boolean = false,
+    val showActivitySheet: Boolean = false,
+    val showCollageDialog: Boolean = false,
     val previewState: PreviewUiState = PreviewUiState.Hidden,
     val snackbarMessage: String? = null
 ) {
@@ -115,6 +144,8 @@ data class TelefyUiState(
         get() = selectedFolderIds.isNotEmpty() || selectedFileIds.isNotEmpty()
     val selectedCount: Int
         get() = selectedFolderIds.size + selectedFileIds.size
+    val isGalleryMultiSelectActive: Boolean
+        get() = selectedGalleryIds.isNotEmpty()
 }
 
 class TelefyViewModel(
@@ -132,17 +163,21 @@ class TelefyViewModel(
     private val _telegramTestResult = MutableStateFlow<TelegramConnectionResult?>(null)
     private val _telegramOtpState = MutableStateFlow(TelegramOtpUiState())
     private val _showTransferSheet = MutableStateFlow(false)
+    private val _showActivitySheet = MutableStateFlow(false)
+    private val _showCollageDialog = MutableStateFlow(false)
+    private val _activeMemory = MutableStateFlow<MemoryHighlight?>(null)
 
     private var autoLockJob: Job? = null
     private var otpCountdownJob: Job? = null
 
     private data class NavSessionState(
-        val currentTab: MainTab = MainTab.DRIVE,
+        val currentTab: MainTab = MainTab.GALLERY,
         val currentFolderId: String? = null,
         val searchQuery: String = "",
         val driveFilter: DriveFilter = DriveFilter.ALL,
         val selectedFolderIds: Set<String> = emptySet(),
-        val selectedFileIds: Set<String> = emptySet()
+        val selectedFileIds: Set<String> = emptySet(),
+        val selectedGalleryIds: Set<String> = emptySet()
     )
 
     init {
@@ -185,14 +220,20 @@ class TelefyViewModel(
         _snackbar,
         _isTestingTelegram,
         _telegramTestResult,
-        _showTransferSheet
-    ) { preview, snackbar, testingTg, tgResult, showTransfers ->
+        _showTransferSheet,
+        _showActivitySheet,
+        _showCollageDialog,
+        _activeMemory
+    ) { arr ->
         OverlayBundle(
-            preview = preview,
-            snackbar = snackbar,
-            testingTg = testingTg,
-            tgResult = tgResult,
-            showTransfers = showTransfers
+            preview = arr[0] as PreviewUiState,
+            snackbar = arr[1] as String?,
+            testingTg = arr[2] as Boolean,
+            tgResult = arr[3] as TelegramConnectionResult?,
+            showTransfers = arr[4] as Boolean,
+            showActivity = arr[5] as Boolean,
+            showCollage = arr[6] as Boolean,
+            activeMemory = arr[7] as MemoryHighlight?
         )
     }
 
@@ -209,13 +250,14 @@ class TelefyViewModel(
         val breadcrumbs = buildBreadcrumbs(nav.currentFolderId, folderMap)
 
         val isTrashView = nav.driveFilter == DriveFilter.TRASH
+        val isArchiveView = nav.driveFilter == DriveFilter.ARCHIVE
         val isSearchOrGlobalFilter = nav.searchQuery.isNotBlank() || nav.driveFilter != DriveFilter.ALL
 
         val rawDriveFolders = base.folders.filter { !it.isVault }
         val visibleFolders = when {
             isTrashView -> rawDriveFolders.filter { it.isTrashed }
             nav.driveFilter == DriveFilter.STARRED -> rawDriveFolders.filter { !it.isTrashed && it.isStarred }
-            nav.driveFilter in setOf(DriveFilter.IMAGES, DriveFilter.VIDEOS, DriveFilter.DOCS, DriveFilter.SPLIT) ->
+            nav.driveFilter in setOf(DriveFilter.IMAGES, DriveFilter.VIDEOS, DriveFilter.DOCS, DriveFilter.SPLIT, DriveFilter.ARCHIVE) ->
                 emptyList()
             nav.searchQuery.isNotBlank() ->
                 rawDriveFolders.filter { !it.isTrashed && it.name.contains(nav.searchQuery, ignoreCase = true) }
@@ -233,34 +275,50 @@ class TelefyViewModel(
                 )
             }
 
+        val activeDriveFiles = driveDisplayFiles.filter { !it.entity.isTrashed }
+
         val visibleFiles = driveDisplayFiles.filter { item ->
             val entity = item.entity
-            if (isTrashView) {
-                entity.isTrashed && (nav.searchQuery.isBlank() || item.displayName.contains(nav.searchQuery, ignoreCase = true))
-            } else if (entity.isTrashed) {
-                false
-            } else {
-                val matchesSearch = nav.searchQuery.isBlank() || item.displayName.contains(nav.searchQuery, ignoreCase = true)
-                val matchesFilter = when (nav.driveFilter) {
-                    DriveFilter.ALL -> isSearchOrGlobalFilter || entity.folderId == nav.currentFolderId
-                    DriveFilter.IMAGES -> item.category == FileCategory.IMAGE
-                    DriveFilter.VIDEOS -> item.category == FileCategory.VIDEO
-                    DriveFilter.DOCS -> item.category in setOf(FileCategory.PDF, FileCategory.TEXT, FileCategory.ARCHIVE)
-                    DriveFilter.SPLIT -> entity.isSplit
-                    DriveFilter.STARRED -> entity.isStarred
-                    DriveFilter.TRASH -> false
+            when {
+                isTrashView -> entity.isTrashed && matchesQuery(item, nav.searchQuery)
+                isArchiveView -> !entity.isTrashed && entity.isArchived && matchesQuery(item, nav.searchQuery)
+                entity.isTrashed -> false
+                else -> {
+                    val matchesSearch = matchesQuery(item, nav.searchQuery)
+                    val matchesFilter = when (nav.driveFilter) {
+                        DriveFilter.ALL -> isSearchOrGlobalFilter || (entity.folderId == nav.currentFolderId && !entity.isArchived)
+                        DriveFilter.IMAGES -> !entity.isArchived && item.category == FileCategory.IMAGE
+                        DriveFilter.VIDEOS -> !entity.isArchived && item.category == FileCategory.VIDEO
+                        DriveFilter.DOCS -> !entity.isArchived && item.category in setOf(FileCategory.PDF, FileCategory.TEXT, FileCategory.ARCHIVE)
+                        DriveFilter.SPLIT -> entity.isSplit
+                        DriveFilter.STARRED -> entity.isStarred
+                        DriveFilter.ARCHIVE, DriveFilter.TRASH -> false
+                    }
+                    matchesSearch && matchesFilter
                 }
-                matchesSearch && matchesFilter
             }
         }.sortedWith(fileComparator(settings.sortBy, settings.sortAsc))
 
-        val galleryItems = driveDisplayFiles
-            .filter { !it.entity.isTrashed && (it.category == FileCategory.IMAGE || it.category == FileCategory.VIDEO) }
+        val galleryItems = activeDriveFiles
+            .filter { !it.entity.isArchived && (it.category == FileCategory.IMAGE || it.category == FileCategory.VIDEO) }
             .sortedByDescending { it.entity.createdAt }
         val timeline = galleryItems.groupBy { Formatters.timelineGroupLabel(it.entity.createdAt) }
 
+        val memories = buildMemories(galleryItems)
+
+        val folderCoverMap = mutableMapOf<String, FileEntity>()
+        val folderItemCountMap = mutableMapOf<String, Int>()
+        activeDriveFiles.forEach { df ->
+            val fid = df.entity.folderId ?: return@forEach
+            folderItemCountMap[fid] = (folderItemCountMap[fid] ?: 0) + 1
+            if (df.category == FileCategory.IMAGE && !df.entity.isSplit && !df.entity.isEncrypted && fid !in folderCoverMap) {
+                folderCoverMap[fid] = df.entity
+            }
+        }
+
+        val vaultAllEntities = base.files.filter { it.isVault && !it.isTrashed }
         val vaultFiles = if (vaultKey != null) {
-            base.files.filter { it.isVault && !it.isTrashed }.map { entity ->
+            vaultAllEntities.map { entity ->
                 val (decName, decMime) = repository.decryptVaultFileMetadata(entity, vaultKey)
                 DisplayFile(
                     entity = entity,
@@ -274,9 +332,12 @@ class TelefyViewModel(
         }
 
         val activeTransfers = session.transfers.count {
-            it.status == com.example.data.repository.TransferStatus.QUEUED ||
-                it.status == com.example.data.repository.TransferStatus.RUNNING
+            it.status == TransferStatus.QUEUED || it.status == TransferStatus.RUNNING
         }
+
+        val photosList = activeDriveFiles.filter { it.category == FileCategory.IMAGE }
+        val videosList = activeDriveFiles.filter { it.category == FileCategory.VIDEO }
+        val docsList = activeDriveFiles.filter { it.category !in setOf(FileCategory.IMAGE, FileCategory.VIDEO) }
 
         TelefyUiState(
             currentTab = nav.currentTab,
@@ -287,13 +348,31 @@ class TelefyViewModel(
             visibleFolders = visibleFolders,
             visibleFiles = visibleFiles,
             allFolders = rawDriveFolders.filter { !it.isTrashed },
+            allDriveFiles = activeDriveFiles,
+            allMediaFiles = galleryItems,
             galleryTimeline = timeline,
+            memories = memories,
+            activeMemory = overlay.activeMemory,
+            favoritesCount = activeDriveFiles.count { it.entity.isStarred },
+            archivedCount = activeDriveFiles.count { it.entity.isArchived },
+            trashedCount = base.files.count { it.isTrashed } + base.folders.count { it.isTrashed },
+            vaultCount = vaultAllEntities.size,
+            photosCount = photosList.size,
+            videosCount = videosList.size,
+            docsCount = docsList.size,
+            photosBytes = photosList.sumOf { it.entity.sizeBytes },
+            videosBytes = videosList.sumOf { it.entity.sizeBytes },
+            docsBytes = docsList.sumOf { it.entity.sizeBytes },
+            vaultBytes = vaultAllEntities.sumOf { it.sizeBytes },
+            folderCoverMap = folderCoverMap,
+            folderItemCountMap = folderItemCountMap,
             vaultFiles = vaultFiles,
             isVaultUnlocked = vaultKey != null,
             vaultRemainingSeconds = session.countdown,
             vaultError = session.vaultError,
             selectedFolderIds = nav.selectedFolderIds,
             selectedFileIds = nav.selectedFileIds,
+            selectedGalleryIds = nav.selectedGalleryIds,
             transfers = session.transfers,
             activeTransferCount = activeTransfers,
             activityLogs = base.logs,
@@ -304,6 +383,8 @@ class TelefyViewModel(
             telegramTestResult = overlay.tgResult,
             telegramOtpState = session.otpState,
             showTransferSheet = overlay.showTransfers,
+            showActivitySheet = overlay.showActivity,
+            showCollageDialog = overlay.showCollage,
             previewState = overlay.preview,
             snackbarMessage = overlay.snackbar
         )
@@ -312,6 +393,65 @@ class TelefyViewModel(
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = TelefyUiState()
     )
+
+    private fun matchesQuery(item: DisplayFile, query: String): Boolean {
+        if (query.isBlank()) return true
+        val q = query.trim()
+        return item.displayName.contains(q, ignoreCase = true) ||
+            item.entity.caption.contains(q, ignoreCase = true) ||
+            Formatters.timelineGroupLabel(item.entity.createdAt).contains(q, ignoreCase = true)
+    }
+
+    private fun buildMemories(galleryItems: List<DisplayFile>): List<MemoryHighlight> {
+        if (galleryItems.isEmpty()) return emptyList()
+        val list = mutableListOf<MemoryHighlight>()
+        val photos = galleryItems.filter { it.category == FileCategory.IMAGE && !it.entity.isSplit }
+        val videos = galleryItems.filter { it.category == FileCategory.VIDEO }
+        val favorites = galleryItems.filter { it.entity.isStarred && !it.entity.isSplit }
+        val synced = galleryItems.filter { it.entity.telegramFileId != null && !it.entity.isSplit }
+
+        if (photos.isNotEmpty()) {
+            list += MemoryHighlight(
+                id = "mem_highlights",
+                title = "Recent highlights",
+                subtitle = "${photos.size} photos",
+                items = photos.take(8)
+            )
+        }
+        if (favorites.isNotEmpty()) {
+            list += MemoryHighlight(
+                id = "mem_favorites",
+                title = "Best of favorites",
+                subtitle = "${favorites.size} starred",
+                items = favorites.take(8)
+            )
+        }
+        if (photos.size >= 2) {
+            list += MemoryHighlight(
+                id = "mem_golden",
+                title = "Golden moments",
+                subtitle = "Spotlight reel",
+                items = photos.shuffled().take(5)
+            )
+        }
+        if (videos.isNotEmpty()) {
+            list += MemoryHighlight(
+                id = "mem_videos",
+                title = "Motion & videos",
+                subtitle = "${videos.size} clips",
+                items = videos.take(8)
+            )
+        }
+        if (synced.isNotEmpty()) {
+            list += MemoryHighlight(
+                id = "mem_synced",
+                title = "Backed up to TG",
+                subtitle = "${synced.size} cloud items",
+                items = synced.take(8)
+            )
+        }
+        return list
+    }
 
     private fun buildBreadcrumbs(currentId: String?, folderMap: Map<String, FolderEntity>): List<FolderEntity> {
         val list = mutableListOf<FolderEntity>()
@@ -345,17 +485,38 @@ class TelefyViewModel(
 
     // Navigation & Filtering
     fun selectTab(tab: MainTab) {
-        _navState.update { it.copy(currentTab = tab, selectedFolderIds = emptySet(), selectedFileIds = emptySet()) }
+        _navState.update {
+            it.copy(
+                currentTab = tab,
+                selectedFolderIds = emptySet(),
+                selectedFileIds = emptySet(),
+                selectedGalleryIds = emptySet()
+            )
+        }
         if (tab == MainTab.VAULT && _vaultKey.value != null) {
             touchVaultSession()
+        }
+    }
+
+    fun openCollectionFilter(filter: DriveFilter) {
+        _navState.update {
+            it.copy(
+                currentTab = MainTab.DRIVE,
+                currentFolderId = null,
+                driveFilter = filter,
+                searchQuery = "",
+                selectedFolderIds = emptySet(),
+                selectedFileIds = emptySet()
+            )
         }
     }
 
     fun openFolder(folderId: String?) {
         _navState.update {
             it.copy(
+                currentTab = MainTab.DRIVE,
                 currentFolderId = folderId,
-                driveFilter = if (it.driveFilter == DriveFilter.TRASH) DriveFilter.ALL else it.driveFilter,
+                driveFilter = DriveFilter.ALL,
                 selectedFolderIds = emptySet(),
                 selectedFileIds = emptySet()
             )
@@ -364,6 +525,10 @@ class TelefyViewModel(
 
     fun navigateUpOneFolder(): Boolean {
         val state = uiState.value
+        if (state.isGalleryMultiSelectActive) {
+            clearGallerySelection()
+            return true
+        }
         if (state.isMultiSelectActive) {
             clearSelection()
             return true
@@ -371,6 +536,10 @@ class TelefyViewModel(
         if (state.currentTab == MainTab.DRIVE && state.currentFolderId != null) {
             val parentId = state.breadcrumbs.dropLast(1).lastOrNull()?.id
             openFolder(parentId)
+            return true
+        }
+        if (state.currentTab == MainTab.DRIVE && state.driveFilter != DriveFilter.ALL) {
+            setDriveFilter(DriveFilter.ALL)
             return true
         }
         return false
@@ -390,7 +559,7 @@ class TelefyViewModel(
         }
     }
 
-    // Multi-select
+    // Multi-select (Collections / Files)
     fun toggleFolderSelection(folderId: String) {
         _navState.update { state ->
             val next = if (folderId in state.selectedFolderIds) state.selectedFolderIds - folderId else state.selectedFolderIds + folderId
@@ -419,12 +588,82 @@ class TelefyViewModel(
         _navState.update { it.copy(selectedFolderIds = emptySet(), selectedFileIds = emptySet()) }
     }
 
+    // Multi-select (Photos Grid)
+    fun toggleGallerySelection(fileId: String) {
+        _navState.update { state ->
+            val next = if (fileId in state.selectedGalleryIds) state.selectedGalleryIds - fileId else state.selectedGalleryIds + fileId
+            state.copy(selectedGalleryIds = next)
+        }
+    }
+
+    fun clearGallerySelection() {
+        _navState.update { it.copy(selectedGalleryIds = emptySet()) }
+    }
+
+    fun favoriteSelectedGallery() {
+        val state = uiState.value
+        val items = state.allMediaFiles.filter { it.entity.id in state.selectedGalleryIds }
+        clearGallerySelection()
+        viewModelScope.launch {
+            items.forEach { if (!it.entity.isStarred) repository.toggleFileStar(it.entity) }
+            showMessage("Added ${items.size} item(s) to Favorites")
+        }
+    }
+
+    fun archiveSelectedGallery() {
+        val state = uiState.value
+        val items = state.allMediaFiles.filter { it.entity.id in state.selectedGalleryIds }.map { it.entity }
+        clearGallerySelection()
+        viewModelScope.launch {
+            repository.archiveFiles(items, true)
+            showMessage("Archived ${items.size} item(s)")
+        }
+    }
+
+    fun trashSelectedGallery() {
+        val state = uiState.value
+        val items = state.allMediaFiles.filter { it.entity.id in state.selectedGalleryIds }.map { it.entity }
+        clearGallerySelection()
+        viewModelScope.launch {
+            repository.trashFiles(items)
+            showMessage("Moved ${items.size} item(s) to Trash")
+        }
+    }
+
+    fun moveSelectedGalleryToFolder(targetFolderId: String?) {
+        val state = uiState.value
+        val items = state.allMediaFiles.filter { it.entity.id in state.selectedGalleryIds }.map { it.entity }
+        clearGallerySelection()
+        viewModelScope.launch {
+            repository.moveFiles(items, targetFolderId)
+            showMessage("Added ${items.size} item(s) to album")
+        }
+    }
+
+    fun createCollageFromSelected(ids: List<String>) {
+        val state = uiState.value
+        val items = state.allDriveFiles
+            .filter { it.entity.id in ids && it.category == FileCategory.IMAGE }
+            .map { it.entity }
+        _showCollageDialog.value = false
+        clearGallerySelection()
+        viewModelScope.launch {
+            val res = repository.createCollageFromFiles(items)
+            res.onSuccess {
+                showMessage("Collage saved to Photos!")
+            }
+            res.onFailure {
+                showMessage(it.localizedMessage ?: "Unable to build collage")
+            }
+        }
+    }
+
     // Folder & File CRUD
     fun createFolder(name: String, colorKey: String) {
         if (name.isBlank()) return
         viewModelScope.launch {
             repository.createFolder(name, _navState.value.currentFolderId, colorKey)
-            showMessage("Folder '$name' created")
+            showMessage("Album '$name' created")
         }
     }
 
@@ -432,7 +671,7 @@ class TelefyViewModel(
         if (newName.isBlank()) return
         viewModelScope.launch {
             repository.renameFolder(folder, newName, colorKey)
-            showMessage("Folder updated")
+            showMessage("Album updated")
         }
     }
 
@@ -449,7 +688,58 @@ class TelefyViewModel(
     }
 
     fun toggleFileStar(file: DisplayFile) {
-        viewModelScope.launch { repository.toggleFileStar(file.entity) }
+        viewModelScope.launch {
+            repository.toggleFileStar(file.entity)
+            // Keep open preview badge in sync
+            val cur = _previewState.value
+            if (cur is PreviewUiState.Ready && cur.file.entity.id == file.entity.id) {
+                val updated = cur.file.entity.copy(isStarred = !cur.file.entity.isStarred)
+                _previewState.value = cur.copy(file = cur.file.copy(entity = updated))
+            }
+        }
+    }
+
+    fun toggleFileArchive(file: DisplayFile) {
+        val nextArchived = !file.entity.isArchived
+        viewModelScope.launch {
+            repository.archiveFiles(listOf(file.entity), nextArchived)
+            val cur = _previewState.value
+            if (cur is PreviewUiState.Ready && cur.file.entity.id == file.entity.id) {
+                val updated = cur.file.entity.copy(isArchived = nextArchived)
+                _previewState.value = cur.copy(file = cur.file.copy(entity = updated))
+            }
+            showMessage(if (nextArchived) "Moved to Archive" else "Restored to Photos timeline")
+        }
+    }
+
+    fun updateFileCaption(file: DisplayFile, caption: String) {
+        viewModelScope.launch {
+            repository.updateFileCaption(file.entity, caption)
+            val cur = _previewState.value
+            if (cur is PreviewUiState.Ready && cur.file.entity.id == file.entity.id) {
+                val updated = cur.file.entity.copy(caption = caption.trim())
+                _previewState.value = cur.copy(file = cur.file.copy(entity = updated))
+            }
+            showMessage("Caption saved")
+        }
+    }
+
+    fun saveEditedPhoto(originalFile: DisplayFile, editedBytes: ByteArray) {
+        viewModelScope.launch {
+            try {
+                val saved = repository.saveEditedPhotoBytes(originalFile.entity, editedBytes)
+                val newDisplay = DisplayFile(
+                    entity = saved,
+                    displayName = saved.name,
+                    displayMime = saved.mimeType,
+                    category = FileCategory.IMAGE
+                )
+                showMessage("Edited copy saved to Photos!")
+                openPreview(newDisplay)
+            } catch (e: Exception) {
+                showMessage("Save failed: ${e.localizedMessage}")
+            }
+        }
     }
 
     fun trashSelected() {
@@ -531,7 +821,7 @@ class TelefyViewModel(
         viewModelScope.launch {
             folders.forEach { if (!it.isStarred) repository.toggleFolderStar(it) }
             files.forEach { if (!it.isStarred) repository.toggleFileStar(it) }
-            showMessage("Starred ${folders.size + files.size} item(s)")
+            showMessage("Added ${folders.size + files.size} item(s) to Favorites")
         }
     }
 
@@ -558,7 +848,7 @@ class TelefyViewModel(
     fun uploadFiles(uris: List<Uri>, toVault: Boolean = false) {
         if (uris.isEmpty()) return
         if (toVault && _vaultKey.value == null) {
-            showMessage("Unlock Private Vault first")
+            showMessage("Unlock Locked Folder first")
             return
         }
         viewModelScope.launch {
@@ -606,7 +896,7 @@ class TelefyViewModel(
             } catch (e: Exception) {
                 _previewState.value = PreviewUiState.Error(
                     file = file,
-                    message = e.localizedMessage ?: "Failed to load file preview"
+                    message = e.localizedMessage ?: "Failed to load preview"
                 )
             }
         }
@@ -614,6 +904,22 @@ class TelefyViewModel(
 
     fun closePreview() {
         _previewState.value = PreviewUiState.Hidden
+    }
+
+    fun openMemory(memory: MemoryHighlight) {
+        _activeMemory.value = memory
+    }
+
+    fun closeMemory() {
+        _activeMemory.value = null
+    }
+
+    fun setShowCollageDialog(show: Boolean) {
+        _showCollageDialog.value = show
+    }
+
+    fun setShowActivitySheet(show: Boolean) {
+        _showActivitySheet.value = show
     }
 
     fun exportFileToUri(file: DisplayFile, destUri: Uri) {
@@ -627,7 +933,7 @@ class TelefyViewModel(
         }
     }
 
-    // Vault Actions
+    // Locked Folder / Vault Actions
     fun setupVaultPassphrase(passphrase: String) {
         if (passphrase.length < 4) {
             _vaultError.value = "Use at least 4 characters or digits"
@@ -638,7 +944,7 @@ class TelefyViewModel(
             _vaultKey.value = key
             _vaultError.value = null
             startAutoLockTimer()
-            showMessage("Private Vault activated with AES-256-GCM")
+            showMessage("Locked Folder activated with AES-256-GCM")
         }
     }
 
@@ -687,7 +993,7 @@ class TelefyViewModel(
             }
             if (_vaultKey.value != null && remaining == 0) {
                 lockVaultNow()
-                showMessage("Private Vault auto-locked")
+                showMessage("Locked Folder auto-locked")
             }
         }
     }
@@ -695,13 +1001,14 @@ class TelefyViewModel(
     fun moveFileToVault(file: DisplayFile) {
         val key = _vaultKey.value
         if (key == null) {
-            showMessage("Unlock Private Vault in Vault tab first")
+            showMessage("Unlock Locked Folder tab first")
             return
         }
         viewModelScope.launch {
             try {
                 repository.moveFileToVault(file.entity, key)
-                showMessage("Encrypted '${file.displayName}' into Vault")
+                closePreview()
+                showMessage("Moved '${file.displayName}' to Locked Folder")
             } catch (e: Exception) {
                 showMessage("Encryption failed: ${e.localizedMessage}")
             }
@@ -713,7 +1020,7 @@ class TelefyViewModel(
         viewModelScope.launch {
             try {
                 repository.removeFileFromVault(file.entity, file.displayName, file.displayMime, key)
-                showMessage("Restored '${file.displayName}' to Drive")
+                showMessage("Restored '${file.displayName}' to Photos")
             } catch (e: Exception) {
                 showMessage("Decryption failed: ${e.localizedMessage}")
             }
@@ -723,7 +1030,7 @@ class TelefyViewModel(
     fun deleteVaultFile(file: DisplayFile) {
         viewModelScope.launch {
             repository.deleteFilePermanently(file.entity)
-            showMessage("Deleted '${file.displayName}' from Vault")
+            showMessage("Deleted '${file.displayName}' from Locked Folder")
         }
     }
 
@@ -741,6 +1048,10 @@ class TelefyViewModel(
 
     fun setViewMode(mode: String) {
         viewModelScope.launch { repository.setViewMode(mode) }
+    }
+
+    fun setGalleryColumns(columns: Int) {
+        viewModelScope.launch { repository.setGalleryColumns(columns) }
     }
 
     fun setSort(sortBy: String, sortAsc: Boolean) {
@@ -868,7 +1179,7 @@ class TelefyViewModel(
     fun setCompressPhotosOnUpload(enabled: Boolean) {
         viewModelScope.launch {
             repository.setCompressPhotosOnUpload(enabled)
-            showMessage(if (enabled) "Auto photo compression enabled" else "Uploading full-resolution photos")
+            showMessage(if (enabled) "Storage Saver compression enabled" else "Original quality backup enabled")
         }
     }
 
@@ -911,7 +1222,7 @@ class TelefyViewModel(
         viewModelScope.launch {
             val res = repository.importBackupIndexFromUri(uri)
             res.onSuccess {
-                showMessage("Restored ${it.foldersImported} folders & ${it.filesImported} files")
+                showMessage("Restored ${it.foldersImported} albums & ${it.filesImported} files")
             }
             res.onFailure {
                 showMessage("Import failed: ${it.localizedMessage}")
@@ -968,6 +1279,9 @@ class TelefyViewModel(
         val snackbar: String?,
         val testingTg: Boolean,
         val tgResult: TelegramConnectionResult?,
-        val showTransfers: Boolean
+        val showTransfers: Boolean,
+        val showActivity: Boolean,
+        val showCollage: Boolean,
+        val activeMemory: MemoryHighlight?
     )
 }

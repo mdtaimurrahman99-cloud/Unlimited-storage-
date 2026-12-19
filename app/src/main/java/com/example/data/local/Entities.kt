@@ -27,6 +27,7 @@ data class FileEntity(
     val sizeBytes: Long,
     val folderId: String? = null,
     val isStarred: Boolean = false,
+    val isArchived: Boolean = false,
     val isTrashed: Boolean = false,
     val trashedAt: Long? = null,
     val isVault: Boolean = false,
@@ -40,6 +41,7 @@ data class FileEntity(
     val telegramMessageId: Long? = null,
     val storageMode: String = "LOCAL_FALLBACK",
     val sha256: String = "",
+    val caption: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
