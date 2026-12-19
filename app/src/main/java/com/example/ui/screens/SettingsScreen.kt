@@ -1,41 +1,31 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.AccountCircle
-import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.LockClock
 import androidx.compose.material.icons.rounded.PhotoSizeSelectLarge
-import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Splitscreen
 import androidx.compose.material.icons.rounded.Storage
@@ -62,21 +52,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.example.ui.components.GlassSurfaceCard
 import com.example.ui.components.TelegramAuthCard
 import com.example.ui.theme.CloudflareOrange
 import com.example.ui.theme.CoralError
 import com.example.ui.theme.EmeraldTertiary
-import com.example.ui.theme.liquidGlass
 import com.example.ui.utils.Formatters
 import com.example.ui.viewmodel.TelefyUiState
 import com.example.ui.viewmodel.TelefyViewModel
@@ -87,7 +72,6 @@ fun SettingsScreen(
     viewModel: TelefyViewModel,
     onExportIndexJson: () -> Unit,
     onImportIndexJson: () -> Unit,
-    onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var botToken by remember { mutableStateOf(state.settings.telegramBotToken) }
@@ -191,187 +175,6 @@ fun SettingsScreen(
                         onCheckedChange = viewModel::setCompressPhotosOnUpload,
                         modifier = Modifier.testTag("photo_compression_switch")
                     )
-                }
-            }
-        }
-
-        // Google Account & Firestore Cloud Sync Card
-        item {
-            GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (!state.userPhotoUrl.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = state.userPhotoUrl,
-                                    contentDescription = "Google profile photo",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.AccountCircle,
-                                    contentDescription = "Google account",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(30.dp)
-                                )
-                            }
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = state.userDisplayName.ifBlank { "Google Account" },
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (state.userEmail.isNotBlank()) {
-                                Text(
-                                    text = state.userEmail,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = onSignOut,
-                            modifier = Modifier.testTag("sign_out_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Logout,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Sign Out")
-                        }
-                    }
-
-                    Button(
-                        onClick = { viewModel.syncWorkspaceToGoogleCloud() },
-                        enabled = !state.isSyncingCloud,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("sync_cloud_button")
-                    ) {
-                        if (state.isSyncingCloud) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Syncing Workspace...")
-                        } else {
-                            Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Sync Snapshot to Google Cloud")
-                        }
-                    }
-
-                    if (state.cloudBackups.isNotEmpty()) {
-                        Text(
-                            text = "Recent Cloud Snapshots (${state.cloudBackups.size})",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            state.cloudBackups.take(5).forEach { snapshot ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .liquidGlass(shape = RoundedCornerShape(14.dp))
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Backup,
-                                        contentDescription = null,
-                                        tint = EmeraldTertiary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = snapshot.label.ifBlank { "Telefy Snapshot" },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        val timeLabel = snapshot.updatedAt?.toDate()?.time?.let {
-                                            Formatters.formatShortDate(it)
-                                        } ?: "Synced"
-                                        Text(
-                                            text = "${snapshot.folderCount} folders • ${snapshot.fileCount} files • $timeLabel",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    TextButton(
-                                        onClick = { viewModel.restoreCloudBackup(snapshot) },
-                                        modifier = Modifier.testTag("restore_cloud_${snapshot.id}")
-                                    ) {
-                                        Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Restore")
-                                    }
-                                    IconButton(
-                                        onClick = { viewModel.deleteCloudBackup(snapshot.id) },
-                                        modifier = Modifier.testTag("delete_cloud_${snapshot.id}")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.DeleteOutline,
-                                            contentDescription = "Delete snapshot",
-                                            tint = CoralError
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Active Storage Mode Card
-        item {
-            val isTelegram = state.settings.isTelegramConfigured
-            GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = if (isTelegram) Icons.Rounded.CloudDone else Icons.Rounded.Storage,
-                        contentDescription = null,
-                        tint = if (isTelegram) EmeraldTertiary else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(30.dp)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (isTelegram) "Telegram Bot Cloud Active" else "Local Fallback Demo Mode",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "${Formatters.formatBytes(state.totalDriveBytes)} stored across ${state.totalChunksCount} chunk(s)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
                 }
             }
         }

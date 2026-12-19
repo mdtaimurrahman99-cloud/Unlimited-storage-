@@ -2,11 +2,8 @@ package com.example.ui.viewmodel
 
 import android.content.Context
 import android.net.Uri
-import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.cloud.CloudAccountRepository
-import com.example.data.cloud.CloudBackupSnapshot
 import com.example.data.local.ActivityLogEntity
 import com.example.data.local.ChunkEntity
 import com.example.data.local.FileEntity
@@ -17,16 +14,11 @@ import com.example.data.repository.TransferTask
 import com.example.data.telegram.TelegramConnectionResult
 import com.example.ui.utils.FileCategory
 import com.example.ui.utils.Formatters
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestoreException
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
@@ -117,12 +109,7 @@ data class TelefyUiState(
     val telegramOtpState: TelegramOtpUiState = TelegramOtpUiState(),
     val showTransferSheet: Boolean = false,
     val previewState: PreviewUiState = PreviewUiState.Hidden,
-    val snackbarMessage: String? = null,
-    val userDisplayName: String = "",
-    val userEmail: String = "",
-    val userPhotoUrl: String? = null,
-    val cloudBackups: List<CloudBackupSnapshot> = emptyList(),
-    val isSyncingCloud: Boolean = false
+    val snackbarMessage: String? = null
 ) {
     val isMultiSelectActive: Boolean
         get() = selectedFolderIds.isNotEmpty() || selectedFileIds.isNotEmpty()
@@ -132,12 +119,7 @@ data class TelefyUiState(
 
 class TelefyViewModel(
     private val appContext: Context,
-    val repository: TelefyRepository,
-    private val cloudRepo: CloudAccountRepository,
-    private val currentUserId: String,
-    private val userDisplayName: String,
-    private val userEmail: String,
-    private val userPhotoUrl: String?
+    val repository: TelefyRepository
 ) : ViewModel() {
 
     private val _navState = MutableStateFlow(NavSessionState())
@@ -148,11 +130,8 @@ class TelefyViewModel(
     private val _snackbar = MutableStateFlow<String?>(null)
     private val _isTestingTelegram = MutableStateFlow(false)
     private val _telegramTestResult = MutableStateFlow<TelegramConnectionResult?>(null)
-    private val _telegramOtpState = MutableStateFlow(
-        TelegramOtpUiState(accountName = userDisplayName)
-    )
+    private val _telegramOtpState = MutableStateFlow(TelegramOtpUiState())
     private val _showTransferSheet = MutableStateFlow(false)
-    private val _isSyncingCloud = MutableStateFlow(false)
 
     private var autoLockJob: Job? = null
     private var otpCountdownJob: Job? = null
@@ -169,23 +148,8 @@ class TelefyViewModel(
     init {
         viewModelScope.launch {
             repository.ensureSeededWorkspace()
-            val user = Firebase.auth.currentUser
-            if (user != null && user.uid == currentUserId) {
-                val settings = repository.settingsFlow.first()
-                cloudRepo.syncUserProfile(user, settings.chunkSizeMb)
-            }
         }
     }
-
-    private val cloudBackupsFlow = cloudRepo.observeCloudBackups(currentUserId)
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            Log.w("TelefyViewModel", "Error observing cloud backups", firestoreError ?: error)
-            emit(emptyList())
-        }
 
     private val baseDataFlow = combine(
         repository.foldersFlow,
@@ -221,19 +185,14 @@ class TelefyViewModel(
         _snackbar,
         _isTestingTelegram,
         _telegramTestResult,
-        _showTransferSheet,
-        cloudBackupsFlow,
-        _isSyncingCloud
-    ) { arr ->
-        @Suppress("UNCHECKED_CAST")
+        _showTransferSheet
+    ) { preview, snackbar, testingTg, tgResult, showTransfers ->
         OverlayBundle(
-            preview = arr[0] as PreviewUiState,
-            snackbar = arr[1] as String?,
-            testingTg = arr[2] as Boolean,
-            tgResult = arr[3] as TelegramConnectionResult?,
-            showTransfers = arr[4] as Boolean,
-            cloudBackups = arr[5] as List<CloudBackupSnapshot>,
-            isSyncingCloud = arr[6] as Boolean
+            preview = preview,
+            snackbar = snackbar,
+            testingTg = testingTg,
+            tgResult = tgResult,
+            showTransfers = showTransfers
         )
     }
 
@@ -346,12 +305,7 @@ class TelefyViewModel(
             telegramOtpState = session.otpState,
             showTransferSheet = overlay.showTransfers,
             previewState = overlay.preview,
-            snackbarMessage = overlay.snackbar,
-            userDisplayName = userDisplayName,
-            userEmail = userEmail,
-            userPhotoUrl = userPhotoUrl,
-            cloudBackups = overlay.cloudBackups,
-            isSyncingCloud = overlay.isSyncingCloud
+            snackbarMessage = overlay.snackbar
         )
     }.stateIn(
         scope = viewModelScope,
@@ -842,7 +796,7 @@ class TelefyViewModel(
                 apiId = apiId.trim(),
                 apiHash = apiHash.trim(),
                 storageTarget = storageTarget.ifBlank { "Saved Messages" },
-                accountName = accountName.trim().ifBlank { userDisplayName.ifBlank { "Telegram User" } },
+                accountName = accountName.trim().ifBlank { "Telegram User" },
                 demoCode = "12345",
                 error = null
             )
@@ -945,52 +899,6 @@ class TelefyViewModel(
         }
     }
 
-    fun syncWorkspaceToGoogleCloud(label: String = "Telefy Cloud Snapshot") {
-        viewModelScope.launch {
-            _isSyncingCloud.value = true
-            try {
-                val json = repository.exportBackupIndexJson()
-                val folders = repository.foldersFlow.first()
-                val files = repository.filesFlow.first()
-                val res = cloudRepo.saveCloudBackup(
-                    label = label,
-                    folderCount = folders.size,
-                    fileCount = files.size,
-                    indexJson = json
-                )
-                res.onSuccess {
-                    repository.log("Google Cloud Sync", "Saved snapshot ($label) to Firestore.", "SUCCESS")
-                    showMessage("Workspace synced to Google Cloud")
-                }
-                res.onFailure { err ->
-                    showMessage(err.localizedMessage ?: "Cloud sync failed")
-                }
-            } finally {
-                _isSyncingCloud.value = false
-            }
-        }
-    }
-
-    fun restoreCloudBackup(snapshot: CloudBackupSnapshot) {
-        viewModelScope.launch {
-            val res = repository.importBackupIndexJson(snapshot.indexJson)
-            res.onSuccess {
-                showMessage("Restored ${it.foldersImported} folders & ${it.filesImported} files from cloud")
-            }
-            res.onFailure {
-                showMessage("Cloud restore failed: ${it.localizedMessage}")
-            }
-        }
-    }
-
-    fun deleteCloudBackup(backupId: String) {
-        viewModelScope.launch {
-            cloudRepo.deleteCloudBackup(backupId)
-                .onSuccess { showMessage("Cloud snapshot deleted") }
-                .onFailure { showMessage(it.localizedMessage ?: "Failed to delete snapshot") }
-        }
-    }
-
     fun sendBackupIndexToTelegram() {
         viewModelScope.launch {
             val res = repository.sendBackupIndexToTelegram()
@@ -1060,8 +968,6 @@ class TelefyViewModel(
         val snackbar: String?,
         val testingTg: Boolean,
         val tgResult: TelegramConnectionResult?,
-        val showTransfers: Boolean,
-        val cloudBackups: List<CloudBackupSnapshot>,
-        val isSyncingCloud: Boolean
+        val showTransfers: Boolean
     )
 }

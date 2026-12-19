@@ -81,26 +81,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import coil.compose.AsyncImage
-import com.example.data.cloud.CloudAccountRepository
 import com.example.data.local.TelefyDatabase
 import com.example.data.preferences.AppPreferences
-import com.example.data.preferences.UserSettings
 import com.example.data.repository.TelefyRepository
-import com.example.ui.auth.AuthScreen
-import com.example.ui.auth.authStateFlow
-import com.example.ui.auth.signOutGoogle
 import com.example.ui.screens.ActivityScreen
 import com.example.ui.screens.DriveScreen
 import com.example.ui.screens.GalleryScreen
@@ -119,9 +110,6 @@ import com.example.ui.viewmodel.MainTab
 import com.example.ui.viewmodel.PreviewUiState
 import com.example.ui.viewmodel.TelefyUiState
 import com.example.ui.viewmodel.TelefyViewModel
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -129,59 +117,26 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val appContext = applicationContext
-            val authFlow = remember { Firebase.auth.authStateFlow() }
-            val currentUser by authFlow.collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
-            val prefs = remember(appContext) { AppPreferences(appContext) }
-            val prefSettings by prefs.settingsFlow.collectAsStateWithLifecycle(initialValue = UserSettings())
-            val credentialManager = remember(appContext) { CredentialManager.create(appContext) }
-            val scope = rememberCoroutineScope()
-
-            val user = currentUser
-            if (user == null) {
-                TelefyCloudTheme(darkTheme = prefSettings.isDarkTheme) {
-                    AuthScreen(onAuthSuccess = {})
-                }
-            } else {
-                key(user.uid) {
-                    val viewModel: TelefyViewModel = viewModel(
-                        key = user.uid,
-                        factory = viewModelFactory {
-                            initializer {
-                                val db = FirebaseFirestore.getInstance(
-                                    appContext.getString(R.string.firestore_database_id)
-                                )
-                                val roomDb = TelefyDatabase.getInstance(appContext)
-                                val repository = TelefyRepository(appContext, roomDb.telefyDao(), prefs)
-                                val cloudRepo = CloudAccountRepository(db)
-                                TelefyViewModel(
-                                    appContext = appContext,
-                                    repository = repository,
-                                    cloudRepo = cloudRepo,
-                                    currentUserId = user.uid,
-                                    userDisplayName = user.displayName?.takeIf { it.isNotBlank() }
-                                        ?: user.email?.substringBefore("@")
-                                        ?: "Telefy User",
-                                    userEmail = user.email.orEmpty(),
-                                    userPhotoUrl = user.photoUrl?.toString()
-                                )
-                            }
-                        }
-                    )
-                    val state by viewModel.uiState.collectAsStateWithLifecycle()
-
-                    TelefyCloudTheme(darkTheme = state.settings.isDarkTheme) {
-                        TelefyRootApp(
-                            state = state,
-                            viewModel = viewModel,
-                            onSignOut = {
-                                signOutGoogle(
-                                    credentialManager = credentialManager,
-                                    scope = scope
-                                )
-                            }
+            val viewModel: TelefyViewModel = viewModel(
+                factory = viewModelFactory {
+                    initializer {
+                        val prefs = AppPreferences(appContext)
+                        val roomDb = TelefyDatabase.getInstance(appContext)
+                        val repository = TelefyRepository(appContext, roomDb.telefyDao(), prefs)
+                        TelefyViewModel(
+                            appContext = appContext,
+                            repository = repository
                         )
                     }
                 }
+            )
+            val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+            TelefyCloudTheme(darkTheme = state.settings.isDarkTheme) {
+                TelefyRootApp(
+                    state = state,
+                    viewModel = viewModel
+                )
             }
         }
     }
@@ -191,8 +146,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun TelefyRootApp(
     state: TelefyUiState,
-    viewModel: TelefyViewModel,
-    onSignOut: () -> Unit
+    viewModel: TelefyViewModel
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingExportFile by remember { mutableStateOf<DisplayFile?>(null) }
@@ -401,8 +355,7 @@ fun TelefyRootApp(
                                 },
                                 onImportIndexJson = {
                                     importIndexLauncher.launch(arrayOf("application/json", "*/*"))
-                                },
-                                onSignOut = onSignOut
+                                }
                             )
                         }
                     }
@@ -580,30 +533,27 @@ private fun LiquidGlassTopBar(
                     onClick = onOpenProfile,
                     modifier = Modifier.testTag("header_profile_button")
                 ) {
-                    if (!state.userPhotoUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = state.userPhotoUrl,
-                            contentDescription = "Account & Connection",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
+                    val isTgConnected = state.settings.telegramSessionConnected || state.settings.isTelegramConfigured
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isTgConnected) EmeraldTertiary.copy(alpha = 0.22f)
+                                else MaterialTheme.colorScheme.primaryContainer
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (state.settings.telegramAccountName.isNotBlank()) {
+                                state.settings.telegramAccountName.first().uppercase()
+                            } else {
+                                "T"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isTgConnected) EmeraldTertiary else MaterialTheme.colorScheme.onPrimaryContainer
                         )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = state.userDisplayName.firstOrNull()?.uppercase() ?: "U",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
                     }
                 }
             }
