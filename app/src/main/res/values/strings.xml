@@ -1,3 +1,64 @@
 <resources>
     <string name="app_name">Telefy Cloud</string>
+
+    <!-- Navigation -->
+    <string name="nav_photos">Photos</string>
+    <string name="nav_collections">Collections</string>
+    <string name="nav_search">Search</string>
+    <string name="nav_locked">Locked</string>
+    <string name="nav_backup">Backup</string>
+
+    <!-- Settings / Backup -->
+    <string name="settings_title">Backup &amp; Storage</string>
+    <string name="storage_overview">Storage Usage</string>
+    <string name="view_storage_details">View Breakdown</string>
+    <string name="free_up_space">Free up space</string>
+    <string name="free_up_space_desc">Delete device copies only for files safely verified on Telegram.</string>
+    <string name="free_up_confirm_title">Free up device space?</string>
+    <string name="free_up_confirm_body">Remove local copies of %1$d verified file(s) (%2$s)? Your thumbnails and Telegram cloud backups will stay safe.</string>
+    <string name="cancel">Cancel</string>
+    <string name="confirm">Delete local copies</string>
+
+    <!-- Telegram Connection -->
+    <string name="tg_connection_title">Telegram Bot Connection</string>
+    <string name="tg_custom_endpoint">Custom Bot API URL (optional)</string>
+    <string name="tg_custom_endpoint_hint">Default api.telegram.org limits chunks to 19 MB. Set a self-hosted endpoint to allow larger chunks.</string>
+    <string name="save">Save</string>
+    <string name="test">Test</string>
+
+    <!-- Background Sync & Constraints -->
+    <string name="sync_constraints_title">Sync Constraints &amp; Security</string>
+    <string name="wifi_only">Wi-Fi only uploads</string>
+    <string name="wifi_only_desc">Pause background uploads when on mobile data</string>
+    <string name="charging_only">Only while charging</string>
+    <string name="charging_only_desc">Run background sync only when plugged in</string>
+    <string name="mobile_data_limit">Daily mobile data limit</string>
+    <string name="unlimited">Unlimited</string>
+    <string name="encrypt_all_files">Encrypt all files (AES-256)</string>
+    <string name="encrypt_all_files_desc">Encrypt regular uploads too using your Keystore master key</string>
+    <string name="run_bg_sync">Sync in background now</string>
+
+    <!-- Pinned Index -->
+    <string name="index_backup_title">Encrypted Index Backup</string>
+    <string name="backup_pin_index">Backup &amp; Pin Index</string>
+    <string name="restore_pinned_index">Restore from Pinned Index</string>
+    <string name="export_logs">Export Activity Log</string>
+
+    <!-- Language -->
+    <string name="language_title">Language</string>
+    <string name="lang_system">System</string>
+    <string name="lang_english">English</string>
+    <string name="lang_bengali">বাংলা</string>
+
+    <!-- Vault -->
+    <string name="vault_title">Locked Folder</string>
+    <string name="vault_setup_title">Set up Locked Folder</string>
+    <string name="vault_unlock_biometric">Unlock with Biometrics</string>
+    <string name="vault_unlock_pin">Unlock Locked Folder</string>
+
+    <!-- Duplicate Dialog -->
+    <string name="duplicate_title">Duplicate files detected</string>
+    <string name="duplicate_body">%1$d selected file(s) already exist in your library (matched by SHA-256). Skip duplicates or upload anyway?</string>
+    <string name="skip_duplicates">Skip duplicates</string>
+    <string name="upload_anyway">Upload anyway</string>
 </resources>

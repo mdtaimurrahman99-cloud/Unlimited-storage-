@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
@@ -62,6 +63,7 @@ import com.example.ui.viewmodel.TelefyViewModel
 fun ActivityScreen(
     state: TelefyUiState,
     viewModel: TelefyViewModel,
+    onExportLogs: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -136,10 +138,20 @@ fun ActivityScreen(
                     Text("System & Sync Logs", style = MaterialTheme.typography.titleLarge)
                 }
                 if (state.activityLogs.isNotEmpty()) {
-                    TextButton(onClick = viewModel::clearActivityLogs) {
-                        Icon(Icons.Rounded.DeleteSweep, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Clear")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = onExportLogs,
+                            modifier = Modifier.testTag("export_activity_logs_button")
+                        ) {
+                            Icon(Icons.Rounded.Download, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Export")
+                        }
+                        TextButton(onClick = viewModel::clearActivityLogs) {
+                            Icon(Icons.Rounded.DeleteSweep, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Clear")
+                        }
                     }
                 }
             }
@@ -342,6 +354,7 @@ fun TransferQueueBottomSheet(
 fun ActivityBottomSheet(
     state: TelefyUiState,
     viewModel: TelefyViewModel,
+    onExportLogs: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -350,7 +363,11 @@ fun ActivityBottomSheet(
                 .fillMaxWidth()
                 .height(480.dp)
         ) {
-            ActivityScreen(state = state, viewModel = viewModel)
+            ActivityScreen(
+                state = state,
+                viewModel = viewModel,
+                onExportLogs = onExportLogs
+            )
         }
     }
 }

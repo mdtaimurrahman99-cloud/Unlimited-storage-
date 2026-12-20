@@ -12,9 +12,13 @@ import com.example.data.preferences.UserSettings
 import com.example.data.repository.TelefyRepository
 import com.example.data.repository.TransferStatus
 import com.example.data.repository.TransferTask
+import android.util.Base64
+import com.example.data.crypto.KeystoreSecretStore
 import com.example.data.telegram.TelegramConnectionResult
+import com.example.data.worker.TelefyWorkScheduler
 import com.example.ui.utils.FileCategory
 import com.example.ui.utils.Formatters
+import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -73,22 +77,10 @@ sealed interface PreviewUiState {
     data class Error(val file: DisplayFile, val message: String) : PreviewUiState
 }
 
-enum class TelegramOtpStep {
-    PHONE_ENTRY,
-    OTP_VERIFY
-}
-
-data class TelegramOtpUiState(
-    val step: TelegramOtpStep = TelegramOtpStep.PHONE_ENTRY,
-    val countryCode: String = "+880",
-    val phoneNumber: String = "",
-    val apiId: String = "",
-    val apiHash: String = "",
-    val storageTarget: String = "Saved Messages",
-    val accountName: String = "",
-    val countdownSeconds: Int = 0,
-    val demoCode: String = "12345",
-    val error: String? = null
+data class DuplicatePromptState(
+    val allUris: List<Uri>,
+    val toVault: Boolean,
+    val duplicates: List<TelefyRepository.DuplicateUploadItem>
 )
 
 data class TelefyUiState(
@@ -144,10 +136,14 @@ data class TelefyUiState(
     val folderScanFraction: Float = 0f,
     val isTestingTelegram: Boolean = false,
     val telegramTestResult: TelegramConnectionResult? = null,
-    val telegramOtpState: TelegramOtpUiState = TelegramOtpUiState(),
     val showTransferSheet: Boolean = false,
     val showActivitySheet: Boolean = false,
+    val showStorageSheet: Boolean = false,
     val showCollageDialog: Boolean = false,
+    val isRestoringIndex: Boolean = false,
+    val freeSpaceSummary: TelefyRepository.FreeSpaceSummary = TelefyRepository.FreeSpaceSummary(0, 0L),
+    val duplicatePrompt: DuplicatePromptState? = null,
+    val thumbnailsBytes: Long = 0L,
     val previewState: PreviewUiState = PreviewUiState.Hidden,
     val snackbarMessage: String? = null
 ) {
@@ -172,10 +168,13 @@ class TelefyViewModel(
     private val _snackbar = MutableStateFlow<String?>(null)
     private val _isTestingTelegram = MutableStateFlow(false)
     private val _telegramTestResult = MutableStateFlow<TelegramConnectionResult?>(null)
-    private val _telegramOtpState = MutableStateFlow(TelegramOtpUiState())
     private val _showTransferSheet = MutableStateFlow(false)
     private val _showActivitySheet = MutableStateFlow(false)
+    private val _showStorageSheet = MutableStateFlow(false)
     private val _showCollageDialog = MutableStateFlow(false)
+    private val _isRestoringIndex = MutableStateFlow(false)
+    private val _freeSpaceSummary = MutableStateFlow(TelefyRepository.FreeSpaceSummary(0, 0L))
+    private val _duplicatePrompt = MutableStateFlow<DuplicatePromptState?>(null)
     private val _activeMemory = MutableStateFlow<MemoryHighlight?>(null)
     private val _backupAllState = MutableStateFlow(BackupAllProgress())
     private val _syncFromTelegramState = MutableStateFlow(BackupAllProgress())
@@ -188,7 +187,6 @@ class TelefyViewModel(
     )
 
     private var autoLockJob: Job? = null
-    private var otpCountdownJob: Job? = null
 
     private data class NavSessionState(
         val currentTab: MainTab = MainTab.GALLERY,
@@ -203,6 +201,9 @@ class TelefyViewModel(
     init {
         viewModelScope.launch {
             repository.ensureSeededWorkspace()
+            val settings = repository.settingsFlow.first()
+            TelefyWorkScheduler.schedulePeriodicJobs(appContext, settings)
+            refreshFreeSpaceSummary()
             runAutomaticSyncCycle(silent = true)
         }
     }
@@ -244,17 +245,28 @@ class TelefyViewModel(
         _vaultKey,
         _vaultCountdown,
         _vaultError,
-        repository.transfersFlow,
-        _telegramOtpState
-    ) { arr ->
-        @Suppress("UNCHECKED_CAST")
+        repository.transfersFlow
+    ) { nav, vaultKey, countdown, vaultError, transfers ->
         SessionBundle(
-            nav = arr[0] as NavSessionState,
-            vaultKey = arr[1] as SecretKey?,
-            countdown = arr[2] as Int,
-            vaultError = arr[3] as String?,
-            transfers = arr[4] as List<TransferTask>,
-            otpState = arr[5] as TelegramOtpUiState
+            nav = nav,
+            vaultKey = vaultKey,
+            countdown = countdown,
+            vaultError = vaultError,
+            transfers = transfers
+        )
+    }
+
+    private val extraUiFlow = combine(
+        _showStorageSheet,
+        _isRestoringIndex,
+        _freeSpaceSummary,
+        _duplicatePrompt
+    ) { showStorage, restoringIdx, freeSpace, dupPrompt ->
+        ExtraUiBundle(
+            showStorage = showStorage,
+            restoringIndex = restoringIdx,
+            freeSpace = freeSpace,
+            duplicatePrompt = dupPrompt
         )
     }
 
@@ -269,7 +281,8 @@ class TelefyViewModel(
         _activeMemory,
         _backupAllState,
         _syncFromTelegramState,
-        _folderScanState
+        _folderScanState,
+        extraUiFlow
     ) { arr ->
         OverlayBundle(
             preview = arr[0] as PreviewUiState,
@@ -282,7 +295,8 @@ class TelefyViewModel(
             activeMemory = arr[7] as MemoryHighlight?,
             backupAll = arr[8] as BackupAllProgress,
             syncTg = arr[9] as BackupAllProgress,
-            folderScan = arr[10] as BackupAllProgress
+            folderScan = arr[10] as BackupAllProgress,
+            extra = arr[11] as ExtraUiBundle
         )
     }
 
@@ -444,10 +458,15 @@ class TelefyViewModel(
             folderScanFraction = overlay.folderScan.fraction,
             isTestingTelegram = overlay.testingTg,
             telegramTestResult = overlay.tgResult,
-            telegramOtpState = session.otpState,
             showTransferSheet = overlay.showTransfers,
             showActivitySheet = overlay.showActivity,
+            showStorageSheet = overlay.extra.showStorage,
             showCollageDialog = overlay.showCollage,
+            isRestoringIndex = overlay.extra.restoringIndex,
+            freeSpaceSummary = overlay.extra.freeSpace,
+            duplicatePrompt = overlay.extra.duplicatePrompt,
+            thumbnailsBytes = base.files.mapNotNull { it.thumbnailLocalPath }
+                .sumOf { path -> File(path).takeIf { it.exists() }?.length() ?: 0L },
             previewState = overlay.preview,
             snackbarMessage = overlay.snackbar
         )
@@ -907,13 +926,50 @@ class TelefyViewModel(
         }
     }
 
-    // Uploads & Downloads
+    // Uploads & Downloads (with SHA-256 duplicate detection)
     fun uploadFiles(uris: List<Uri>, toVault: Boolean = false) {
         if (uris.isEmpty()) return
         if (toVault && _vaultKey.value == null) {
             showMessage("Unlock Locked Folder first")
             return
         }
+        viewModelScope.launch {
+            val duplicates = repository.findDuplicateUris(uris)
+            if (duplicates.isNotEmpty()) {
+                _duplicatePrompt.value = DuplicatePromptState(
+                    allUris = uris,
+                    toVault = toVault,
+                    duplicates = duplicates
+                )
+            } else {
+                proceedUploadUris(uris, toVault)
+            }
+        }
+    }
+
+    fun skipDuplicatesAndUpload() {
+        val prompt = _duplicatePrompt.value ?: return
+        _duplicatePrompt.value = null
+        val dupUris = prompt.duplicates.map { it.uri }.toSet()
+        val uniqueUris = prompt.allUris.filter { it !in dupUris }
+        if (uniqueUris.isEmpty()) {
+            showMessage("Skipped ${prompt.duplicates.size} duplicate file(s)")
+            return
+        }
+        proceedUploadUris(uniqueUris, prompt.toVault)
+    }
+
+    fun uploadAllIncludingDuplicates() {
+        val prompt = _duplicatePrompt.value ?: return
+        _duplicatePrompt.value = null
+        proceedUploadUris(prompt.allUris, prompt.toVault)
+    }
+
+    fun dismissDuplicatePrompt() {
+        _duplicatePrompt.value = null
+    }
+
+    private fun proceedUploadUris(uris: List<Uri>, toVault: Boolean) {
         viewModelScope.launch {
             if (toVault) touchVaultSession()
             repository.uploadUris(
@@ -922,6 +978,7 @@ class TelefyViewModel(
                 isVault = toVault,
                 vaultKey = if (toVault) _vaultKey.value else null
             )
+            refreshFreeSpaceSummary()
         }
     }
 
@@ -1014,6 +1071,7 @@ class TelefyViewModel(
         }
         viewModelScope.launch {
             val key = repository.setupVaultPassphrase(passphrase)
+            sealVaultKeyForBiometric(key)
             _vaultKey.value = key
             _vaultError.value = null
             startAutoLockTimer()
@@ -1025,6 +1083,7 @@ class TelefyViewModel(
         viewModelScope.launch {
             val key = repository.unlockVault(passphrase)
             if (key != null) {
+                sealVaultKeyForBiometric(key)
                 _vaultKey.value = key
                 _vaultError.value = null
                 startAutoLockTimer()
@@ -1032,6 +1091,44 @@ class TelefyViewModel(
                 _vaultError.value = "Incorrect PIN or passphrase"
             }
         }
+    }
+
+    fun unlockVaultWithBiometric(): Boolean {
+        val key = unsealVaultKeyForBiometric() ?: return false
+        _vaultKey.value = key
+        _vaultError.value = null
+        startAutoLockTimer()
+        viewModelScope.launch {
+            repository.log("Vault Biometric Unlock", "AES-256 key unwrapped via BiometricPrompt.", "INFO")
+        }
+        return true
+    }
+
+    fun hasBiometricVaultKey(): Boolean =
+        appContext.getSharedPreferences("telefy_bio_sealed", Context.MODE_PRIVATE)
+            .getString("sealed_key", null)
+            .isNullOrBlank().not()
+
+    private fun sealVaultKeyForBiometric(key: SecretKey) {
+        val b64 = Base64.encodeToString(key.encoded, Base64.NO_WRAP)
+        val sealed = KeystoreSecretStore.encrypt(b64)
+        if (sealed.isNotEmpty()) {
+            appContext.getSharedPreferences("telefy_bio_sealed", Context.MODE_PRIVATE)
+                .edit()
+                .putString("sealed_key", sealed)
+                .apply()
+        }
+    }
+
+    private fun unsealVaultKeyForBiometric(): SecretKey? {
+        val sealed = appContext.getSharedPreferences("telefy_bio_sealed", Context.MODE_PRIVATE)
+            .getString("sealed_key", null) ?: return null
+        val b64 = KeystoreSecretStore.decrypt(sealed)
+        if (b64.isBlank()) return null
+        return runCatching {
+            val bytes = Base64.decode(b64, Base64.NO_WRAP)
+            SecretKeySpec(bytes, "AES")
+        }.getOrNull()
     }
 
     fun lockVaultNow() {
@@ -1138,12 +1235,14 @@ class TelefyViewModel(
         }
     }
 
-    fun saveTelegramCredentials(token: String, chatId: String) {
+    fun saveTelegramCredentials(token: String, chatId: String, customBaseUrl: String = "") {
         viewModelScope.launch {
-            repository.setTelegramCredentials(token, chatId)
+            repository.setTelegramCredentials(token, chatId, customBaseUrl)
+            val updated = repository.settingsFlow.first()
+            TelefyWorkScheduler.schedulePeriodicJobs(appContext, updated)
             val configured = token.isNotBlank() && chatId.isNotBlank()
             showMessage(
-                if (configured) "Telegram connected — checking channel for existing photos..."
+                if (configured) "Telegram connected (encrypted) — checking channel..."
                 else "Switched to Local Room Storage"
             )
             if (configured) {
@@ -1152,114 +1251,118 @@ class TelefyViewModel(
         }
     }
 
-    fun testTelegramConnection(token: String, chatId: String) {
+    fun testTelegramConnection(token: String, chatId: String, customBaseUrl: String = "") {
         viewModelScope.launch {
             _isTestingTelegram.value = true
             _telegramTestResult.value = null
-            val res = repository.testTelegramConnection(token, chatId)
+            val res = repository.testTelegramConnection(token, chatId, customBaseUrl)
             _telegramTestResult.value = res
             _isTestingTelegram.value = false
         }
     }
 
-    fun sendTelegramOtp(
-        countryCode: String,
-        phoneNumber: String,
-        apiId: String,
-        apiHash: String,
-        storageTarget: String,
-        accountName: String
-    ) {
-        val cleanPhone = phoneNumber.filter { it.isDigit() || it == ' ' || it == '-' }.trim()
-        val digitsOnly = cleanPhone.filter { it.isDigit() }
-        if (digitsOnly.length < 6) {
-            _telegramOtpState.update {
-                it.copy(error = "Enter a valid phone number (at least 6 digits).")
-            }
-            return
-        }
-        val cleanCode = countryCode.trim().ifBlank { "+880" }.let { if (it.startsWith("+")) it else "+$it" }
-        _telegramOtpState.update {
-            it.copy(
-                step = TelegramOtpStep.OTP_VERIFY,
-                countryCode = cleanCode,
-                phoneNumber = cleanPhone,
-                apiId = apiId.trim(),
-                apiHash = apiHash.trim(),
-                storageTarget = storageTarget.ifBlank { "Saved Messages" },
-                accountName = accountName.trim().ifBlank { "Telegram User" },
-                demoCode = "12345",
-                error = null
-            )
-        }
-        startOtpCountdown()
-        showMessage("OTP sent to $cleanCode $cleanPhone (Demo OTP: 12345)")
-    }
-
-    fun verifyTelegramOtp(codeInput: String) {
-        val clean = codeInput.filter { it.isDigit() }
-        val current = _telegramOtpState.value
-        if (clean.length != 5) {
-            _telegramOtpState.update { it.copy(error = "Enter the 5-digit OTP code.") }
-            return
-        }
-        if (clean != current.demoCode && clean != "12345") {
-            _telegramOtpState.update { it.copy(error = "Invalid code. Use 12345 for Demo OTP.") }
-            return
-        }
-        otpCountdownJob?.cancel()
+    fun setWifiOnlyUpload(enabled: Boolean) {
         viewModelScope.launch {
-            repository.saveTelegramPhoneSession(
-                countryCode = current.countryCode,
-                phoneNumber = current.phoneNumber,
-                apiId = current.apiId,
-                apiHash = current.apiHash,
-                storageTarget = current.storageTarget,
-                accountName = current.accountName
-            )
-            _telegramOtpState.update {
-                it.copy(step = TelegramOtpStep.PHONE_ENTRY, countdownSeconds = 0, error = null)
-            }
-            showMessage("Telegram connected (${current.storageTarget})")
+            repository.setWifiOnlyUpload(enabled)
+            val s = repository.settingsFlow.first()
+            TelefyWorkScheduler.schedulePeriodicJobs(appContext, s)
+            showMessage(if (enabled) "Uploads restricted to Wi-Fi only" else "Uploads allowed on mobile data")
         }
     }
 
-    fun resendTelegramOtp() {
-        val current = _telegramOtpState.value
-        startOtpCountdown()
-        _telegramOtpState.update { it.copy(error = null) }
-        showMessage("OTP resent to ${current.countryCode} ${current.phoneNumber} (Demo: 12345)")
-    }
-
-    fun editTelegramPhone() {
-        otpCountdownJob?.cancel()
-        _telegramOtpState.update {
-            it.copy(step = TelegramOtpStep.PHONE_ENTRY, countdownSeconds = 0, error = null)
-        }
-    }
-
-    fun switchTelegramStorageTarget(target: String) {
+    fun setChargingOnlyUpload(enabled: Boolean) {
         viewModelScope.launch {
-            repository.setTelegramStorageTarget(target)
-            showMessage("Telegram target set to $target")
+            repository.setChargingOnlyUpload(enabled)
+            val s = repository.settingsFlow.first()
+            TelefyWorkScheduler.schedulePeriodicJobs(appContext, s)
+            showMessage(if (enabled) "Background sync restricted to charging" else "Background sync allowed on battery")
         }
     }
 
-    fun logoutTelegramAccount() {
-        otpCountdownJob?.cancel()
+    fun setMobileDataLimitMb(limitMb: Int) {
         viewModelScope.launch {
-            repository.clearTelegramPhoneSession()
-            _telegramOtpState.update {
-                it.copy(step = TelegramOtpStep.PHONE_ENTRY, countdownSeconds = 0, error = null)
+            repository.setMobileDataLimitMb(limitMb)
+            showMessage(if (limitMb <= 0) "Daily mobile data limit removed" else "Daily mobile data limit: $limitMb MB")
+        }
+    }
+
+    fun setEncryptAllFiles(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setEncryptAllFiles(enabled)
+            showMessage(if (enabled) "Encrypt-all mode ON (AES-256-GCM)" else "Encrypt-all mode OFF")
+        }
+    }
+
+    fun setAppLanguage(langCode: String) {
+        viewModelScope.launch {
+            repository.setAppLanguage(langCode)
+        }
+    }
+
+    fun scheduleBackgroundSyncNow() {
+        viewModelScope.launch {
+            val s = repository.settingsFlow.first()
+            TelefyWorkScheduler.enqueueImmediateSync(appContext, s)
+            showMessage("Background upload & folder sync scheduled")
+        }
+    }
+
+    fun setShowStorageSheet(visible: Boolean) {
+        _showStorageSheet.value = visible
+        if (visible) refreshFreeSpaceSummary()
+    }
+
+    fun refreshFreeSpaceSummary() {
+        viewModelScope.launch {
+            _freeSpaceSummary.value = repository.getFreeSpaceSummary()
+        }
+    }
+
+    fun freeUpVerifiedSpace() {
+        viewModelScope.launch {
+            val res = repository.freeUpVerifiedLocalCopies()
+            _freeSpaceSummary.value = repository.getFreeSpaceSummary()
+            if (res.fileCount > 0) {
+                showMessage("Freed ${Formatters.formatBytes(res.reclaimableBytes)} from ${res.fileCount} verified file(s)")
+            } else {
+                showMessage("No verified local copies to delete")
             }
-            showMessage("Signed out of Telegram account")
+        }
+    }
+
+    fun restoreFromPinnedIndex() {
+        if (_isRestoringIndex.value) return
+        viewModelScope.launch {
+            _isRestoringIndex.value = true
+            val res = repository.restoreFromPinnedTelegramIndex()
+            _isRestoringIndex.value = false
+            res.onSuccess {
+                showMessage("Restored ${it.foldersImported} albums, ${it.filesImported} files & thumbnails!")
+            }
+            res.onFailure {
+                showMessage(it.localizedMessage ?: "Restore failed")
+            }
+        }
+    }
+
+    fun exportActivityLogsToUri(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val text = repository.exportActivityLogsToText()
+                appContext.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(text.toByteArray(Charsets.UTF_8))
+                }
+                showMessage("Activity log exported")
+            } catch (e: Exception) {
+                showMessage("Log export failed: ${e.localizedMessage}")
+            }
         }
     }
 
     fun setCompressPhotosOnUpload(enabled: Boolean) {
         viewModelScope.launch {
             repository.setCompressPhotosOnUpload(enabled)
-            showMessage(if (enabled) "Storage Saver compression enabled" else "Original quality backup enabled")
+            showMessage("Original quality backup enabled")
         }
     }
 
@@ -1464,18 +1567,6 @@ class TelefyViewModel(
         }
     }
 
-    private fun startOtpCountdown() {
-        otpCountdownJob?.cancel()
-        otpCountdownJob = viewModelScope.launch {
-            var remaining = 60
-            _telegramOtpState.update { it.copy(countdownSeconds = remaining) }
-            while (remaining > 0) {
-                delay(1000L)
-                remaining--
-                _telegramOtpState.update { it.copy(countdownSeconds = remaining) }
-            }
-        }
-    }
 
     fun exportBackupIndexToUri(uri: Uri) {
         viewModelScope.launch {
@@ -1546,13 +1637,19 @@ class TelefyViewModel(
         val settings: UserSettings
     )
 
+    private data class ExtraUiBundle(
+        val showStorage: Boolean,
+        val restoringIndex: Boolean,
+        val freeSpace: TelefyRepository.FreeSpaceSummary,
+        val duplicatePrompt: DuplicatePromptState?
+    )
+
     private data class SessionBundle(
         val nav: NavSessionState,
         val vaultKey: SecretKey?,
         val countdown: Int,
         val vaultError: String?,
-        val transfers: List<TransferTask>,
-        val otpState: TelegramOtpUiState
+        val transfers: List<TransferTask>
     )
 
     private data class OverlayBundle(
@@ -1566,6 +1663,7 @@ class TelefyViewModel(
         val activeMemory: MemoryHighlight?,
         val backupAll: BackupAllProgress,
         val syncTg: BackupAllProgress,
-        val folderScan: BackupAllProgress
+        val folderScan: BackupAllProgress,
+        val extra: ExtraUiBundle
     )
 }

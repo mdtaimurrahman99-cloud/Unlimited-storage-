@@ -39,6 +39,12 @@ interface TelefyDao {
     @Query("SELECT * FROM files WHERE id = :fileId LIMIT 1")
     suspend fun getFileById(fileId: String): FileEntity?
 
+    @Query("SELECT * FROM files WHERE sha256 = :sha256 AND isTrashed = 0 LIMIT 1")
+    suspend fun getFileBySha256(sha256: String): FileEntity?
+
+    @Query("SELECT * FROM files WHERE isVerified = 1 AND isTrashed = 0 AND telegramFileId IS NOT NULL AND telegramFileId != ''")
+    suspend fun getVerifiedUploadedFiles(): List<FileEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertFile(file: FileEntity)
 
@@ -58,6 +64,19 @@ interface TelefyDao {
     @Query("SELECT * FROM chunks ORDER BY fileId, chunkIndex ASC")
     suspend fun getAllChunksOnce(): List<ChunkEntity>
 
+    @Query("SELECT * FROM chunks WHERE uploadStatus != 'COMPLETED' ORDER BY fileId, chunkIndex ASC")
+    suspend fun getPendingChunks(): List<ChunkEntity>
+
+    @Query("UPDATE chunks SET uploadStatus = :status, retryCount = :retryCount, lastError = :lastError, telegramFileId = :tgFileId, telegramMessageId = :tgMessageId WHERE id = :chunkId")
+    suspend fun updateChunkUploadState(
+        chunkId: String,
+        status: String,
+        retryCount: Int,
+        lastError: String?,
+        tgFileId: String?,
+        tgMessageId: Long?
+    )
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertChunks(chunks: List<ChunkEntity>)
 
@@ -67,6 +86,9 @@ interface TelefyDao {
     // Activity Logs
     @Query("SELECT * FROM activity_logs ORDER BY timestamp DESC LIMIT 200")
     fun observeActivityLogs(): Flow<List<ActivityLogEntity>>
+
+    @Query("SELECT * FROM activity_logs ORDER BY timestamp DESC LIMIT 2000")
+    suspend fun getAllActivityLogsOnce(): List<ActivityLogEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertLog(log: ActivityLogEntity)

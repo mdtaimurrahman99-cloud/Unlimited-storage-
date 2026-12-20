@@ -45,6 +45,15 @@ import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.CloudDone as CloudDoneIcon
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.EnhancedEncryption
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -69,11 +78,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.backup.FolderWatcher
+import com.example.data.telegram.TelegramBotClient
 import com.example.ui.components.GlassSurfaceCard
 import com.example.ui.theme.CoralError
 import com.example.ui.theme.EmeraldTertiary
@@ -93,20 +105,29 @@ fun SettingsScreen(
     onPickGalleryMedia: () -> Unit,
     onExportIndexJson: () -> Unit,
     onImportIndexJson: () -> Unit,
+    onExportLogs: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var botToken by remember { mutableStateOf(state.settings.telegramBotToken) }
     var chatId by remember { mutableStateOf(state.settings.telegramChatId) }
+    var customApiUrl by remember { mutableStateOf(state.settings.customBotApiUrl) }
     var showToken by remember { mutableStateOf(false) }
     var showGuide by remember { mutableStateOf(!state.settings.isTelegramConfigured) }
     var showAdvanced by remember { mutableStateOf(false) }
 
-    LaunchedEffect(state.settings.telegramBotToken, state.settings.telegramChatId) {
+    LaunchedEffect(
+        state.settings.telegramBotToken,
+        state.settings.telegramChatId,
+        state.settings.customBotApiUrl
+    ) {
         if (botToken.isEmpty() && state.settings.telegramBotToken.isNotEmpty()) {
             botToken = state.settings.telegramBotToken
         }
         if (chatId.isEmpty() && state.settings.telegramChatId.isNotEmpty()) {
             chatId = state.settings.telegramChatId
+        }
+        if (customApiUrl.isEmpty() && state.settings.customBotApiUrl.isNotEmpty()) {
+            customApiUrl = state.settings.customBotApiUrl
         }
     }
 
@@ -116,7 +137,7 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "header") {
-            Text("Backup & Storage", style = MaterialTheme.typography.headlineSmall)
+            Text(stringResource(R.string.settings_title), style = MaterialTheme.typography.headlineSmall)
         }
 
         // 1. Storage Usage Breakdown Meter
@@ -191,6 +212,34 @@ fun SettingsScreen(
                         StorageLegendDot(PhotosPurple, "Videos", Formatters.formatBytes(state.videosBytes))
                         StorageLegendDot(PhotosYellow, "Files", Formatters.formatBytes(state.docsBytes))
                         StorageLegendDot(PhotosGreen, "Locked", Formatters.formatBytes(state.vaultBytes))
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.setShowStorageSheet(true) },
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("view_storage_details_button")
+                        ) {
+                            Icon(Icons.Rounded.Storage, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.view_storage_details), maxLines = 1)
+                        }
+                        Button(
+                            onClick = { viewModel.setShowStorageSheet(true) },
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_free_up_space_button")
+                        ) {
+                            Icon(Icons.Rounded.CleaningServices, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.free_up_space), maxLines = 1)
+                        }
                     }
                 }
             }
@@ -268,6 +317,19 @@ fun SettingsScreen(
                             .testTag("telegram_chat_input")
                     )
 
+                    OutlinedTextField(
+                        value = customApiUrl,
+                        onValueChange = { customApiUrl = it },
+                        label = { Text(stringResource(R.string.tg_custom_endpoint)) },
+                        placeholder = { Text(TelegramBotClient.STANDARD_BASE_URL) },
+                        supportingText = { Text(stringResource(R.string.tg_custom_endpoint_hint)) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("telegram_custom_url_input")
+                    )
+
                     state.telegramTestResult?.let { res ->
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -295,7 +357,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
-                            onClick = { viewModel.saveTelegramCredentials(botToken, chatId) },
+                            onClick = { viewModel.saveTelegramCredentials(botToken, chatId, customApiUrl) },
                             shape = CircleShape,
                             modifier = Modifier
                                 .weight(1f)
@@ -303,10 +365,10 @@ fun SettingsScreen(
                         ) {
                             Icon(Icons.Rounded.Save, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Save")
+                            Text(stringResource(R.string.save))
                         }
                         OutlinedButton(
-                            onClick = { viewModel.testTelegramConnection(botToken, chatId) },
+                            onClick = { viewModel.testTelegramConnection(botToken, chatId, customApiUrl) },
                             enabled = !state.isTestingTelegram,
                             shape = CircleShape,
                             modifier = Modifier
@@ -317,7 +379,7 @@ fun SettingsScreen(
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                 Spacer(Modifier.width(6.dp))
                             }
-                            Text("Test")
+                            Text(stringResource(R.string.test))
                         }
                     }
 
@@ -326,7 +388,8 @@ fun SettingsScreen(
                             onClick = {
                                 botToken = ""
                                 chatId = ""
-                                viewModel.saveTelegramCredentials("", "")
+                                customApiUrl = ""
+                                viewModel.saveTelegramCredentials("", "", "")
                             }
                         ) {
                             Text("Disconnect Telegram")
@@ -658,7 +721,158 @@ fun SettingsScreen(
             }
         }
 
-        // 6. Dark Theme Toggle
+        // 6. Sync Constraints & Security (WorkManager + Encrypt All)
+        item(key = "sync_constraints") {
+            GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.sync_constraints_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Wifi, null, tint = PhotosBlue, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.wifi_only), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                stringResource(R.string.wifi_only_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = state.settings.wifiOnlyUpload,
+                            onCheckedChange = viewModel::setWifiOnlyUpload,
+                            modifier = Modifier.testTag("wifi_only_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.BatteryChargingFull, null, tint = PhotosGreen, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.charging_only), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                stringResource(R.string.charging_only_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = state.settings.chargingOnlyUpload,
+                            onCheckedChange = viewModel::setChargingOnlyUpload,
+                            modifier = Modifier.testTag("charging_only_switch")
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "${stringResource(R.string.mobile_data_limit)} • Today: ${Formatters.formatBytes(state.settings.dailyMobileBytesUsed)}",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                0 to stringResource(R.string.unlimited),
+                                50 to "50 MB",
+                                150 to "150 MB",
+                                500 to "500 MB"
+                            ).forEach { (limitMb, label) ->
+                                FilterChip(
+                                    selected = state.settings.mobileDataLimitMb == limitMb,
+                                    onClick = { viewModel.setMobileDataLimitMb(limitMb) },
+                                    shape = CircleShape,
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("mobile_limit_chip_$limitMb")
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.EnhancedEncryption, null, tint = PhotosPurple, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.encrypt_all_files), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                stringResource(R.string.encrypt_all_files_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = state.settings.encryptAllFiles,
+                            onCheckedChange = viewModel::setEncryptAllFiles,
+                            modifier = Modifier.testTag("encrypt_all_switch")
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = viewModel::scheduleBackgroundSyncNow,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("run_bg_sync_button")
+                    ) {
+                        Icon(Icons.Rounded.Sync, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.run_bg_sync))
+                    }
+                }
+            }
+        }
+
+        // 7. Language Switcher (System / English / বাংলা)
+        item(key = "language") {
+            GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Language, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(12.dp))
+                        Text(stringResource(R.string.language_title), style = MaterialTheme.typography.titleMedium)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            "system" to stringResource(R.string.lang_system),
+                            "en" to stringResource(R.string.lang_english),
+                            "bn" to stringResource(R.string.lang_bengali)
+                        ).forEach { (code, label) ->
+                            FilterChip(
+                                selected = state.settings.appLanguage == code,
+                                onClick = { viewModel.setAppLanguage(code) },
+                                shape = CircleShape,
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("lang_chip_$code")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 8. Dark Theme Toggle
         item(key = "theme") {
             GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -704,18 +918,31 @@ fun SettingsScreen(
 
                     AnimatedVisibility(visible = showAdvanced) {
                         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            // Safe Telegram Chunk Size
+                            // Safe Telegram Chunk Size (19 MB max on standard Bot API)
+                            val customEndpointActive = TelegramBotClient.isCustomEndpoint(customApiUrl)
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Rounded.Splitscreen, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Large Video Chunk Size (max 45 MB)", style = MaterialTheme.typography.labelLarge)
+                                    Text(
+                                        text = if (customEndpointActive) {
+                                            "Large File Chunk Size (Custom Endpoint)"
+                                        } else {
+                                            "Large File Chunk Size (max 19 MB on standard API)"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    listOf(5 to "5 MB", 10 to "10 MB", 20 to "20 MB (Best)", 45 to "45 MB").forEach { (mb, label) ->
+                                    val chunkChoices = if (customEndpointActive) {
+                                        listOf(5 to "5 MB", 10 to "10 MB", 19 to "19 MB", 45 to "45 MB", 100 to "100 MB")
+                                    } else {
+                                        listOf(5 to "5 MB", 10 to "10 MB", 19 to "19 MB (Best)")
+                                    }
+                                    chunkChoices.forEach { (mb, label) ->
                                         FilterChip(
                                             selected = state.settings.chunkSizeMb == mb,
                                             onClick = { viewModel.setChunkSizeMb(mb) },
@@ -749,9 +976,17 @@ fun SettingsScreen(
                                 }
                             }
 
-                            // Index JSON Export / Import
+                            // Encrypted Index Backup, Restore & Logs Export
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Index Backup (.json)", style = MaterialTheme.typography.labelLarge)
+                                Text(stringResource(R.string.index_backup_title), style = MaterialTheme.typography.labelLarge)
+                                if (state.settings.lastIndexBackupAt > 0L) {
+                                    Text(
+                                        text = "Last pinned backup: ${Formatters.formatDateTime(state.settings.lastIndexBackupAt)}" +
+                                            if (state.settings.lastPinnedIndexMsgId > 0L) " (msg #${state.settings.lastPinnedIndexMsgId})" else "",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
                                         onClick = onExportIndexJson,
@@ -772,15 +1007,39 @@ fun SettingsScreen(
                                         Text("Import")
                                     }
                                 }
-                                OutlinedButton(
+                                Button(
                                     onClick = viewModel::sendBackupIndexToTelegram,
                                     enabled = state.settings.isTelegramConfigured,
                                     shape = CircleShape,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.fillMaxWidth().testTag("backup_pin_index_button")
                                 ) {
                                     Icon(Icons.AutoMirrored.Rounded.Send, null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Send Index to Telegram")
+                                    Text(stringResource(R.string.backup_pin_index))
+                                }
+                                OutlinedButton(
+                                    onClick = viewModel::restoreFromPinnedIndex,
+                                    enabled = state.settings.isTelegramConfigured && !state.isRestoringIndex,
+                                    shape = CircleShape,
+                                    modifier = Modifier.fillMaxWidth().testTag("restore_pinned_index_button")
+                                ) {
+                                    if (state.isRestoringIndex) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(6.dp))
+                                    } else {
+                                        Icon(Icons.Rounded.Restore, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    Text(stringResource(R.string.restore_pinned_index))
+                                }
+                                OutlinedButton(
+                                    onClick = onExportLogs,
+                                    shape = CircleShape,
+                                    modifier = Modifier.fillMaxWidth().testTag("settings_export_logs_button")
+                                ) {
+                                    Icon(Icons.Rounded.Description, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.export_logs))
                                 }
                             }
                         }

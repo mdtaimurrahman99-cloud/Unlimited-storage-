@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.app.Activity
+import android.view.WindowManager
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +26,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.EnhancedEncryption
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
@@ -39,6 +44,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,13 +53,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import com.example.R
 import com.example.ui.components.CreateNoteDialog
 import com.example.ui.components.GlassSurfaceCard
@@ -73,14 +83,72 @@ fun VaultScreen(
     onExportVaultFile: (DisplayFile) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var showCreateNoteDialog by remember { mutableStateOf(false) }
+
+    // Block screenshots, screen recording, and Recents thumbnails while viewing Vault
+    DisposableEffect(context) {
+        val window = (context as? Activity)?.window
+        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    val biometricAvailable = remember(context, state.settings.isVaultConfigured) {
+        if (!state.settings.isVaultConfigured || !viewModel.hasBiometricVaultKey()) return@remember false
+        val bm = BiometricManager.from(context)
+        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        bm.canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    val launchBiometricPrompt: () -> Unit = {
+        val activity = context as? FragmentActivity
+        if (activity != null) {
+            val executor = ContextCompat.getMainExecutor(activity)
+            val prompt = BiometricPrompt(
+                activity,
+                executor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        val unlocked = viewModel.unlockVaultWithBiometric()
+                        if (!unlocked) {
+                            viewModel.showMessage("Enter your PIN once to enable biometric unlock.")
+                        }
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        if (errorCode != BiometricPrompt.ERROR_USER_CANCELED &&
+                            errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON
+                        ) {
+                            viewModel.showMessage(errString.toString())
+                        }
+                    }
+                }
+            )
+            val promptInfo = BiometricPrompt.PromptInfo.Builder()
+                .setTitle("Unlock Locked Folder")
+                .setSubtitle("Verify identity to access AES-256 encrypted files")
+                .setAllowedAuthenticators(
+                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                )
+                .build()
+            prompt.authenticate(promptInfo)
+        } else {
+            viewModel.showMessage("Biometric unlock unavailable on this window.")
+        }
+    }
 
     if (!state.isVaultUnlocked) {
         VaultLockGate(
             isConfigured = state.settings.isVaultConfigured,
+            biometricAvailable = biometricAvailable,
             error = state.vaultError,
             onSetup = viewModel::setupVaultPassphrase,
             onUnlock = viewModel::unlockVault,
+            onBiometricUnlock = launchBiometricPrompt,
             modifier = modifier
         )
     } else {
@@ -115,9 +183,9 @@ fun VaultScreen(
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 text = if (state.settings.vaultAutoLockSeconds > 0) {
-                                    "Auto-lock in ${state.vaultRemainingSeconds}s"
+                                    "Auto-lock in ${state.vaultRemainingSeconds}s • Screen protected"
                                 } else {
-                                    "Manual lock mode"
+                                    "Manual lock • Screen protected"
                                 },
                                 style = MaterialTheme.typography.bodySmall
                             )
@@ -188,7 +256,7 @@ fun VaultScreen(
                         )
                         Text("Locked Folder is empty", style = MaterialTheme.typography.titleLarge)
                         Text(
-                            text = "Move private photos and files here to protect them behind your PIN with AES-256-GCM encryption.",
+                            text = "Move private photos and files here to protect them with streaming AES-256-GCM encryption and screenshot blocking.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -288,9 +356,11 @@ fun VaultScreen(
 @Composable
 private fun VaultLockGate(
     isConfigured: Boolean,
+    biometricAvailable: Boolean,
     error: String?,
     onSetup: (String) -> Unit,
     onUnlock: (String) -> Unit,
+    onBiometricUnlock: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var passphrase by remember { mutableStateOf("") }
@@ -320,14 +390,14 @@ private fun VaultLockGate(
                 )
 
                 Text(
-                    text = if (isConfigured) "Locked Folder" else "Set up Locked Folder",
+                    text = if (isConfigured) stringResource(R.string.vault_title) else stringResource(R.string.vault_setup_title),
                     style = MaterialTheme.typography.headlineSmall
                 )
                 Text(
                     text = if (isConfigured) {
-                        "Enter your PIN or passphrase to unlock private photos & encrypted files."
+                        "Enter your PIN or use biometrics to unlock private encrypted files. Screenshots are blocked."
                     } else {
-                        "Create a PIN to hide and encrypt sensitive photos with AES-256-GCM."
+                        "Create a PIN to hide and encrypt sensitive photos with streaming AES-256-GCM."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -391,7 +461,20 @@ private fun VaultLockGate(
                 ) {
                     Icon(Icons.Rounded.LockOpen, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text(if (isConfigured) "Unlock Locked Folder" else "Enable Locked Folder")
+                    Text(if (isConfigured) stringResource(R.string.vault_unlock_pin) else "Enable Locked Folder")
+                }
+
+                if (biometricAvailable) {
+                    OutlinedButton(
+                        onClick = onBiometricUnlock,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("vault_biometric_button")
+                    ) {
+                        Icon(Icons.Rounded.Fingerprint, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.vault_unlock_biometric))
+                    }
                 }
             }
         }

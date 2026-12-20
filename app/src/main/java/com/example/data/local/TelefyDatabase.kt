@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ChunkEntity::class,
         ActivityLogEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class TelefyDatabase : RoomDatabase() {
@@ -31,6 +31,20 @@ abstract class TelefyDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE files ADD COLUMN thumbnailTelegramFileId TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE files ADD COLUMN thumbnailLocalPath TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE files ADD COLUMN isVerified INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE chunks ADD COLUMN uploadStatus TEXT NOT NULL DEFAULT 'PENDING'")
+                db.execSQL("ALTER TABLE chunks ADD COLUMN retryCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE chunks ADD COLUMN lastError TEXT DEFAULT NULL")
+                // Backfill uploadStatus for chunks that already have a Telegram file_id
+                db.execSQL("UPDATE chunks SET uploadStatus = 'COMPLETED' WHERE telegramFileId IS NOT NULL AND telegramFileId != ''")
+                db.execSQL("UPDATE files SET isVerified = 1 WHERE telegramFileId IS NOT NULL AND telegramFileId != '' AND storageMode = 'TELEGRAM_SYNCED'")
+            }
+        }
+
         fun getInstance(context: Context): TelefyDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -38,7 +52,7 @@ abstract class TelefyDatabase : RoomDatabase() {
                     TelefyDatabase::class.java,
                     "telefy_cloud.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

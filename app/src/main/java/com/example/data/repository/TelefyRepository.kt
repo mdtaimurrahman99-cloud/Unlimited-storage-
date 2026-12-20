@@ -11,10 +11,13 @@ import android.graphics.Shader
 import android.net.Uri
 import android.graphics.Rect
 import android.graphics.RectF
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import com.example.R
 import com.example.data.backup.BackupIndexImportResult
 import com.example.data.backup.FolderWatcher
 import com.example.data.backup.IndexBackupManager
+import com.example.data.crypto.KeystoreSecretStore
 import com.example.data.crypto.VaultCryptoManager
 import com.example.data.local.ActivityLogEntity
 import com.example.data.local.ChunkEntity
@@ -91,7 +94,54 @@ class TelefyRepository(
     private val previewCacheDir: File
         get() = File(context.cacheDir, "previews").apply { mkdirs() }
 
+    private val thumbsRootDir: File
+        get() = File(context.filesDir, "thumbs").apply { mkdirs() }
+
+    data class DuplicateUploadItem(
+        val uri: Uri,
+        val fileName: String,
+        val sha256: String,
+        val existingFileName: String
+    )
+
+    data class FreeSpaceSummary(
+        val fileCount: Int,
+        val reclaimableBytes: Long
+    )
+
+    private fun isOnMeteredNetwork(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
+    private fun checkNetworkAllowance(settings: UserSettings, bytesToUpload: Long): String? {
+        val metered = isOnMeteredNetwork()
+        if (settings.wifiOnlyUpload && metered) {
+            return "Wi-Fi only mode is ON. Connect to Wi-Fi to upload."
+        }
+        if (metered && settings.mobileDataLimitMb > 0) {
+            val limitBytes = settings.mobileDataLimitMb.toLong() * 1024L * 1024L
+            if (settings.dailyMobileBytesUsed + bytesToUpload > limitBytes) {
+                return "Daily mobile data limit (${settings.mobileDataLimitMb} MB) reached."
+            }
+        }
+        return null
+    }
+
+    private suspend fun recordUploadDataIfMetered(bytes: Long) {
+        if (bytes > 0L && isOnMeteredNetwork()) {
+            prefs.recordMobileDataBytesUsed(bytes)
+        }
+    }
+
+    suspend fun migrateLegacySecrets() = withContext(Dispatchers.IO) {
+        prefs.migrateLegacyPlaintextSecrets()
+    }
+
     suspend fun ensureSeededWorkspace() = withContext(Dispatchers.IO) {
+        prefs.migrateLegacyPlaintextSecrets()
         val settings = prefs.settingsFlow.first()
         var cameraFolderId: String? = null
 
@@ -341,13 +391,73 @@ class TelefyRepository(
             val restoredDir = File(chunksRootDir, file.id).apply { mkdirs() }
             val ext = if (chunk.isEncrypted) "enc" else "bin"
             val restoredFile = File(restoredDir, "part_%03d.$ext".format(chunk.chunkIndex))
-            val ok = telegramClient.downloadFile(settings.telegramBotToken, tgId, restoredFile)
+            val ok = telegramClient.downloadFile(
+                botToken = settings.telegramBotToken,
+                telegramFileId = tgId,
+                destination = restoredFile,
+                baseUrl = settings.customBotApiUrl.ifBlank { null }
+            )
             if (ok && restoredFile.exists() && restoredFile.length() > 0L) {
                 dao.upsertChunks(listOf(chunk.copy(localPath = restoredFile.absolutePath)))
                 return restoredFile
             }
         }
         return null
+    }
+
+    suspend fun ensureThumbnailCached(file: FileEntity): File? = withContext(Dispatchers.IO) {
+        file.thumbnailLocalPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }?.let { return@withContext it }
+        val tgThumbId = file.thumbnailTelegramFileId
+        if (!tgThumbId.isNullOrBlank()) {
+            val settings = prefs.settingsFlow.first()
+            if (settings.isTelegramConfigured) {
+                val dest = File(thumbsRootDir, "${file.id}_thumb.jpg")
+                val ok = telegramClient.downloadFile(
+                    botToken = settings.telegramBotToken,
+                    telegramFileId = tgThumbId,
+                    destination = dest,
+                    baseUrl = settings.customBotApiUrl.ifBlank { null }
+                )
+                if (ok && dest.exists() && dest.length() > 0L) {
+                    dao.upsertFile(file.copy(thumbnailLocalPath = dest.absolutePath))
+                    return@withContext dest
+                }
+            }
+        }
+        null
+    }
+
+    suspend fun findDuplicateUris(uris: List<Uri>): List<DuplicateUploadItem> = withContext(Dispatchers.IO) {
+        val dupes = mutableListOf<DuplicateUploadItem>()
+        for (uri in uris) {
+            val (name, _, _) = Formatters.queryUriMeta(context, uri)
+            val sha = try {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = stream.read(buf)
+                        if (n <= 0) break
+                        digest.update(buf, 0, n)
+                    }
+                    digest.digest().joinToString("") { "%02x".format(it) }
+                }.orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+            if (sha.isNotBlank()) {
+                val existing = dao.getFileBySha256(sha)
+                if (existing != null) {
+                    dupes += DuplicateUploadItem(
+                        uri = uri,
+                        fileName = name,
+                        sha256 = sha,
+                        existingFileName = existing.name
+                    )
+                }
+            }
+        }
+        dupes
     }
 
     private fun readDrawableBytes(resId: Int): ByteArray? {
@@ -457,11 +567,16 @@ class TelefyRepository(
         val settings = prefs.settingsFlow.first()
         val requestedChunkMb = chunkSizeMbOverride ?: settings.chunkSizeMb
         val rawChunkBytes = requestedChunkMb.toLong().coerceAtLeast(1L) * 1024L * 1024L
-        // Keep Telegram Bot uploads safely under Telegram's 50 MB Bot API sendDocument limit
-        val maxSafeTgBytes = 45L * 1024L * 1024L
-        val boundedChunkBytes = if (settings.isTelegramConfigured) minOf(rawChunkBytes, maxSafeTgBytes) else rawChunkBytes
-        // Keep encrypted chunks bounded to 8 MB in memory for mobile stability during AES-GCM sealing
-        val effectiveChunkBytes = if (isVault) minOf(boundedChunkBytes, 8L * 1024L * 1024L) else boundedChunkBytes
+        // Enforce 19 MB max chunk size for standard Bot API (20 MB getFile download limit);
+        // allow larger chunks only when a custom Bot API endpoint URL is configured.
+        val customBaseUrl = settings.customBotApiUrl.ifBlank { null }
+        val boundedChunkBytes = if (settings.isTelegramConfigured) {
+            TelegramBotClient.clampChunkBytes(rawChunkBytes, customBaseUrl)
+        } else {
+            rawChunkBytes
+        }
+        val shouldEncryptAll = isVault || settings.encryptAllFiles
+        val effectiveChunkBytes = boundedChunkBytes
 
         for (uri in uris) {
             val (name, reportedSize, mimeType) = Formatters.queryUriMeta(context, uri)
@@ -469,6 +584,8 @@ class TelefyRepository(
             val modeLabel = when {
                 isVault && settings.isTelegramConfigured -> "AES-256 + Telegram"
                 isVault -> "AES-256 Vault"
+                shouldEncryptAll && settings.isTelegramConfigured -> "Encrypted + Telegram"
+                shouldEncryptAll -> "Encrypted Local"
                 settings.isTelegramConfigured -> "Telegram Cloud"
                 else -> "Local Storage"
             }
@@ -589,14 +706,19 @@ class TelefyRepository(
         settings: UserSettings,
         modeLabel: String
     ) {
-        if (isVault && vaultKey == null) {
-            throw IllegalStateException("Vault is locked. Unlock Vault before uploading encrypted files.")
+        val shouldEncrypt = isVault || settings.encryptAllFiles
+        val activeEncKey: SecretKey? = when {
+            isVault -> vaultKey ?: throw IllegalStateException("Vault is locked. Unlock Vault before uploading encrypted files.")
+            settings.encryptAllFiles -> KeystoreSecretStore.getFilesMasterKey()
+            else -> null
         }
 
         val fileId = UUID.randomUUID().toString()
         val fileDir = File(chunksRootDir, fileId).apply { mkdirs() }
         val fullFileDigest = MessageDigest.getInstance("SHA-256")
         val chunkEntities = mutableListOf<ChunkEntity>()
+        val customBaseUrl = settings.customBotApiUrl.ifBlank { null }
+        val isImage = mimeType.startsWith("image/", ignoreCase = true)
 
         val copyBuf = ByteArray(64 * 1024)
         var chunkIndex = 0
@@ -606,6 +728,8 @@ class TelefyRepository(
 
         var firstTelegramFileId: String? = null
         var firstTelegramMsgId: Long? = null
+        var thumbLocalPath: String? = null
+        var thumbTgFileId: String? = null
         var allChunksSyncedToTelegram = settings.isTelegramConfigured
 
         while (!reachedEof) {
@@ -645,7 +769,7 @@ class TelefyRepository(
                                 currentChunk = chunkIndex + 1,
                                 totalChunks = estChunks,
                                 speedBytesPerSec = speed,
-                                detailMessage = "Chunk ${chunkIndex + 1}/$estChunks • ${if (isVault) "AES-256 sealing" else "Streaming"}..."
+                                detailMessage = "Chunk ${chunkIndex + 1}/$estChunks • ${if (shouldEncrypt) "Streaming AES-256" else "Streaming"}..."
                             )
                         }
                     }
@@ -657,15 +781,21 @@ class TelefyRepository(
                 break
             }
 
+            // Generate a small thumbnail BEFORE encrypting chunk 0 of an image (original bytes untouched!)
+            if (chunkIndex == 0 && isImage && !isVault) {
+                val thumbDest = File(thumbsRootDir, "${fileId}_thumb.jpg")
+                TelegramBotClient.generateThumbnailFile(rawTempFile, thumbDest)?.let { thumb ->
+                    thumbLocalPath = thumb.absolutePath
+                }
+            }
+
             val finalChunkFile: File
             var ivBase64: String? = null
-            if (isVault && vaultKey != null) {
-                val plain = rawTempFile.readBytes()
-                val enc = VaultCryptoManager.encryptBytes(plain, vaultKey)
-                rawTempFile.delete()
+            if (shouldEncrypt && activeEncKey != null) {
                 finalChunkFile = File(fileDir, "part_%03d.enc".format(chunkIndex))
-                finalChunkFile.writeBytes(enc.cipherBytes)
-                ivBase64 = enc.ivBase64
+                val encRes = VaultCryptoManager.encryptFileToChunk(rawTempFile, finalChunkFile, activeEncKey)
+                rawTempFile.delete()
+                ivBase64 = encRes.ivBase64
             } else {
                 finalChunkFile = File(fileDir, "part_%03d.bin".format(chunkIndex))
                 if (!moveFileSafely(rawTempFile, finalChunkFile)) {
@@ -673,58 +803,115 @@ class TelefyRepository(
                 }
             }
 
-            var tgFileId: String? = null
-            var tgMsgId: Long? = null
-            if (settings.isTelegramConfigured) {
-                val estChunks = ((maxOf(reportedSize, totalBytesRead) + effectiveChunkBytes - 1) / effectiveChunkBytes)
-                    .toInt().coerceAtLeast(chunkIndex + 1)
-                updateTask(taskId) {
-                    it.copy(
-                        currentChunk = chunkIndex + 1,
-                        totalChunks = estChunks,
-                        detailMessage = "Chunk ${chunkIndex + 1}/$estChunks • Uploading to Telegram..."
-                    )
-                }
-                val uploadName = if (estChunks > 1) "${fileName}.part%03d".format(chunkIndex) else fileName
-                val res = sendDocumentWithRetry(
-                    botToken = settings.telegramBotToken,
-                    chatId = settings.telegramChatId,
-                    file = finalChunkFile,
-                    uploadFileName = if (isVault) "vault_${fileId.take(6)}_p$chunkIndex.enc" else uploadName,
-                    caption = "Telefy Cloud • ${if (isVault) "Encrypted Vault" else fileName} (${chunkIndex + 1})"
-                )
-                if (res.ok && res.fileId != null) {
-                    tgFileId = res.fileId
-                    tgMsgId = res.messageId
-                    if (firstTelegramFileId == null) {
-                        firstTelegramFileId = res.fileId
-                        firstTelegramMsgId = res.messageId
-                    }
-                } else {
-                    allChunksSyncedToTelegram = false
-                    log(
-                        action = "Telegram Fallback",
-                        detail = "Chunk ${chunkIndex + 1} of $fileName saved locally (${res.error ?: "API error"}).",
-                        level = "WARN",
-                        fileId = fileId
-                    )
-                }
-            }
-
-            chunkEntities += ChunkEntity(
-                id = UUID.randomUUID().toString(),
+            val chunkId = UUID.randomUUID().toString()
+            val chunkSha = chunkDigest.digest().joinToString("") { "%02x".format(it) }
+            val pendingChunk = ChunkEntity(
+                id = chunkId,
                 fileId = fileId,
                 chunkIndex = chunkIndex,
                 sizeBytes = finalChunkFile.length(),
                 localPath = finalChunkFile.absolutePath,
+                sha256 = chunkSha,
+                isEncrypted = shouldEncrypt,
+                ivBase64 = ivBase64,
+                uploadStatus = "PENDING",
+                retryCount = 0,
+                lastError = null
+            )
+
+            // Persist chunk row early so crashes/kills can resume cleanly from Room
+            var tgFileId: String? = null
+            var tgMsgId: Long? = null
+            var chunkStatus = "PENDING"
+            var chunkRetries = 0
+            var chunkLastError: String? = null
+
+            if (settings.isTelegramConfigured) {
+                val networkBlocked = checkNetworkAllowance(settings, finalChunkFile.length())
+                if (networkBlocked != null) {
+                    allChunksSyncedToTelegram = false
+                    chunkStatus = "PENDING"
+                    chunkLastError = networkBlocked
+                } else {
+                    val estChunks = ((maxOf(reportedSize, totalBytesRead) + effectiveChunkBytes - 1) / effectiveChunkBytes)
+                        .toInt().coerceAtLeast(chunkIndex + 1)
+                    updateTask(taskId) {
+                        it.copy(
+                            currentChunk = chunkIndex + 1,
+                            totalChunks = estChunks,
+                            detailMessage = "Chunk ${chunkIndex + 1}/$estChunks • Uploading to Telegram..."
+                        )
+                    }
+                    val uploadName = if (estChunks > 1) "${fileName}.part%03d".format(chunkIndex) else fileName
+                    val res = telegramClient.sendDocumentWithRetry(
+                        botToken = settings.telegramBotToken,
+                        chatId = settings.telegramChatId,
+                        file = finalChunkFile,
+                        uploadFileName = if (shouldEncrypt) "enc_${fileId.take(6)}_p$chunkIndex.enc" else uploadName,
+                        caption = "Telefy • ${if (isVault) "Encrypted Vault" else fileName} (${chunkIndex + 1})",
+                        baseUrl = customBaseUrl,
+                        maxAttempts = 4,
+                        onAttemptFailed = { attempt, err, waitSec ->
+                            chunkRetries = attempt
+                            chunkLastError = if (waitSec > 0) "$err (retry in ${waitSec}s)" else err
+                            updateTask(taskId) {
+                                it.copy(detailMessage = "Chunk ${chunkIndex + 1} retry #$attempt (${waitSec}s wait)...")
+                            }
+                        }
+                    )
+                    if (res.ok && res.fileId != null) {
+                        tgFileId = res.fileId
+                        tgMsgId = res.messageId
+                        chunkStatus = "COMPLETED"
+                        chunkLastError = null
+                        recordUploadDataIfMetered(finalChunkFile.length())
+                        if (firstTelegramFileId == null) {
+                            firstTelegramFileId = res.fileId
+                            firstTelegramMsgId = res.messageId
+                        }
+                    } else {
+                        allChunksSyncedToTelegram = false
+                        chunkStatus = "FAILED"
+                        chunkLastError = res.error ?: "API error"
+                        log(
+                            action = "Telegram Fallback",
+                            detail = "Chunk ${chunkIndex + 1} of $fileName queued locally (${res.error ?: "API error"}).",
+                            level = "WARN",
+                            fileId = fileId
+                        )
+                    }
+                }
+            }
+
+            chunkEntities += pendingChunk.copy(
                 telegramFileId = tgFileId,
                 telegramMessageId = tgMsgId,
-                sha256 = chunkDigest.digest().joinToString("") { "%02x".format(it) },
-                isEncrypted = isVault,
-                ivBase64 = ivBase64
+                uploadStatus = chunkStatus,
+                retryCount = chunkRetries,
+                lastError = chunkLastError
             )
             chunkIndex++
             if (chunkPlainBytes == 0L) break
+        }
+
+        // Upload small thumbnail separately when configured so restore previews show immediately
+        if (thumbLocalPath != null && settings.isTelegramConfigured && checkNetworkAllowance(settings, 128_000L) == null) {
+            val thumbFile = File(thumbLocalPath)
+            if (thumbFile.exists() && thumbFile.length() > 0L) {
+                val thumbRes = telegramClient.sendDocumentWithRetry(
+                    botToken = settings.telegramBotToken,
+                    chatId = settings.telegramChatId,
+                    file = thumbFile,
+                    uploadFileName = "thumb_${fileId.take(8)}.jpg",
+                    caption = "Telefy Thumbnail • $fileName",
+                    baseUrl = customBaseUrl,
+                    maxAttempts = 2
+                )
+                if (thumbRes.ok && !thumbRes.fileId.isNullOrBlank()) {
+                    thumbTgFileId = thumbRes.fileId
+                    recordUploadDataIfMetered(thumbFile.length())
+                }
+            }
         }
 
         val now = System.currentTimeMillis()
@@ -758,7 +945,7 @@ class TelefyRepository(
             sizeBytes = totalBytesRead,
             folderId = targetFolderId,
             isVault = isVault,
-            isEncrypted = isVault,
+            isEncrypted = shouldEncrypt,
             encryptedMeta = encryptedMeta,
             encryptedMetaIv = encryptedMetaIv,
             isSplit = chunkEntities.size > 1,
@@ -768,6 +955,9 @@ class TelefyRepository(
             telegramMessageId = firstTelegramMsgId,
             storageMode = storageMode,
             sha256 = fullFileDigest.digest().joinToString("") { "%02x".format(it) },
+            thumbnailTelegramFileId = thumbTgFileId,
+            thumbnailLocalPath = thumbLocalPath,
+            isVerified = allChunksSyncedToTelegram && firstTelegramFileId != null,
             createdAt = now,
             updatedAt = now
         )
@@ -874,11 +1064,14 @@ class TelefyRepository(
                     )
 
                 if (chunk.isEncrypted) {
-                    val key = vaultKey ?: throw IllegalStateException("Vault key required to decrypt.")
+                    val key = if (file.isVault) {
+                        vaultKey ?: throw IllegalStateException("Vault key required to decrypt.")
+                    } else {
+                        KeystoreSecretStore.getFilesMasterKey()
+                    }
                     val iv = chunk.ivBase64 ?: throw IllegalStateException("Missing IV on encrypted chunk.")
-                    val decrypted = VaultCryptoManager.decryptBytes(activeFile.readBytes(), iv, key)
-                    output.write(decrypted)
-                    processed += activeFile.length()
+                    val written = VaultCryptoManager.decryptChunkToStream(activeFile, iv, key, output)
+                    processed += written
                 } else {
                     FileInputStream(activeFile).use { input ->
                         while (true) {
@@ -932,16 +1125,14 @@ class TelefyRepository(
         for (chunk in chunks) {
             val srcFile = chunk.localPath?.let { File(it) }?.takeIf { it.exists() }
                 ?: throw IllegalStateException("Local chunk missing for encryption.")
-            val plain = srcFile.readBytes()
-            val enc = VaultCryptoManager.encryptBytes(plain, vaultKey)
             val encFile = File(fileDir, "part_%03d.enc".format(chunk.chunkIndex))
-            encFile.writeBytes(enc.cipherBytes)
+            val encRes = VaultCryptoManager.encryptFileToChunk(srcFile, encFile, vaultKey)
             if (srcFile.absolutePath != encFile.absolutePath) srcFile.delete()
             updatedChunks += chunk.copy(
                 localPath = encFile.absolutePath,
                 sizeBytes = encFile.length(),
                 isEncrypted = true,
-                ivBase64 = enc.ivBase64
+                ivBase64 = encRes.ivBase64
             )
         }
 
@@ -965,7 +1156,7 @@ class TelefyRepository(
                 updatedAt = System.currentTimeMillis()
             )
         )
-        log("Moved to Vault", "Encrypted ${file.name} with AES-256-GCM.", "SUCCESS", file.id)
+        log("Moved to Vault", "Encrypted ${file.name} with streaming AES-256-GCM.", "SUCCESS", file.id)
     }
 
     suspend fun removeFileFromVault(
@@ -982,9 +1173,10 @@ class TelefyRepository(
             val encFile = chunk.localPath?.let { File(it) }?.takeIf { it.exists() }
                 ?: throw IllegalStateException("Encrypted chunk missing.")
             val iv = chunk.ivBase64 ?: throw IllegalStateException("Missing IV.")
-            val plain = VaultCryptoManager.decryptBytes(encFile.readBytes(), iv, vaultKey)
             val plainFile = File(fileDir, "part_%03d.bin".format(chunk.chunkIndex))
-            plainFile.writeBytes(plain)
+            FileOutputStream(plainFile).use { out ->
+                VaultCryptoManager.decryptChunkToStream(encFile, iv, vaultKey, out)
+            }
             if (encFile.absolutePath != plainFile.absolutePath) encFile.delete()
             updatedChunks += chunk.copy(
                 localPath = plainFile.absolutePath,
@@ -1257,8 +1449,16 @@ class TelefyRepository(
     }
 
     // Telegram & Backup Index
-    suspend fun testTelegramConnection(token: String, chatId: String): TelegramConnectionResult {
-        val res = telegramClient.testConnection(token, chatId)
+    suspend fun testTelegramConnection(
+        token: String,
+        chatId: String,
+        customBaseUrl: String? = null
+    ): TelegramConnectionResult {
+        val res = telegramClient.testConnection(
+            botToken = token,
+            chatId = chatId,
+            baseUrl = customBaseUrl?.ifBlank { null }
+        )
         log(
             action = "Telegram Connection Test",
             detail = res.message,
@@ -1279,29 +1479,78 @@ class TelefyRepository(
         json
     }
 
-    suspend fun sendBackupIndexToTelegram(): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun sendBackupIndexToTelegram(): Result<String> = sendEncryptedIndexBackupAndPin()
+
+    suspend fun sendEncryptedIndexBackupAndPin(): Result<String> = withContext(Dispatchers.IO) {
         val settings = prefs.settingsFlow.first()
         if (!settings.isTelegramConfigured) {
             return@withContext Result.failure(IllegalStateException("Configure Telegram Bot Token & Chat ID first."))
         }
-        val json = exportBackupIndexJson()
-        val tempFile = File(previewCacheDir, "telefy_backup_index.json")
-        tempFile.writeText(json)
-        val res = telegramClient.sendDocument(
+        val customBaseUrl = settings.customBotApiUrl.ifBlank { null }
+        val rawJson = exportBackupIndexJson()
+        val encryptedEnvelope = IndexBackupManager.encryptIndexJson(
+            plainJson = rawJson,
+            key = KeystoreSecretStore.getFilesMasterKey()
+        )
+        val tempFile = File(previewCacheDir, "telefy_encrypted_index.json")
+        tempFile.writeText(encryptedEnvelope)
+        val res = telegramClient.sendDocumentWithRetry(
             botToken = settings.telegramBotToken,
             chatId = settings.telegramChatId,
             file = tempFile,
-            uploadFileName = "telefy_backup_index_${System.currentTimeMillis()}.json",
-            caption = "Telefy Cloud • Metadata & Chunk Index Backup"
+            uploadFileName = "telefy_index_enc_${System.currentTimeMillis()}.json",
+            caption = "Telefy Encrypted Room Index Backup (AES-256-GCM)",
+            baseUrl = customBaseUrl,
+            maxAttempts = 3
         )
         tempFile.delete()
         if (res.ok) {
-            log("Index Sent to Telegram", "Backup index JSON uploaded (msg #${res.messageId ?: 0}).", "SUCCESS")
-            Result.success("Backup index sent to Telegram (file_id: ${res.fileId?.take(14)}...)")
+            val msgId = res.messageId ?: 0L
+            val pinned = if (msgId > 0L) {
+                telegramClient.pinChatMessage(settings.telegramBotToken, settings.telegramChatId, msgId, customBaseUrl)
+            } else false
+            prefs.setLastPinnedIndexBackup(msgId, System.currentTimeMillis())
+            log(
+                action = "Encrypted Index Backed Up",
+                detail = "Uploaded AES-256-GCM index (msg #$msgId, pinned=$pinned).",
+                level = "SUCCESS"
+            )
+            Result.success(
+                if (pinned) "Encrypted index backed up & pinned (msg #$msgId)"
+                else "Encrypted index backed up (msg #$msgId)"
+            )
         } else {
             log("Index Sync Failed", res.error ?: "Unknown error", "ERROR")
             Result.failure(IllegalStateException(res.error ?: "Upload failed"))
         }
+    }
+
+    suspend fun restoreFromPinnedTelegramIndex(): Result<BackupIndexImportResult> = withContext(Dispatchers.IO) {
+        val settings = prefs.settingsFlow.first()
+        if (!settings.isTelegramConfigured) {
+            return@withContext Result.failure(IllegalStateException("Connect Telegram Bot Token & Channel ID first."))
+        }
+        val customBaseUrl = settings.customBotApiUrl.ifBlank { null }
+        val fetchRes = telegramClient.fetchPinnedIndexDocument(
+            botToken = settings.telegramBotToken,
+            chatId = settings.telegramChatId,
+            tempDir = previewCacheDir,
+            baseUrl = customBaseUrl
+        )
+        if (!fetchRes.ok || fetchRes.contentText.isNullOrBlank()) {
+            return@withContext Result.failure(
+                IllegalStateException(fetchRes.error ?: "No pinned index backup found.")
+            )
+        }
+        val importRes = importBackupIndexJson(fetchRes.contentText)
+        if (importRes.isSuccess) {
+            // Prefetch small thumbnails immediately so gallery looks populated before full downloads
+            val filesWithThumbs = dao.getAllFilesOnce().filter {
+                !it.isTrashed && !it.isVault && !it.thumbnailTelegramFileId.isNullOrBlank() && it.thumbnailLocalPath.isNullOrBlank()
+            }
+            filesWithThumbs.take(40).forEach { ensureThumbnailCached(it) }
+        }
+        importRes
     }
 
     suspend fun importBackupIndexFromUri(uri: Uri): Result<BackupIndexImportResult> = withContext(Dispatchers.IO) {
@@ -1317,7 +1566,11 @@ class TelefyRepository(
 
     suspend fun importBackupIndexJson(rawJson: String): Result<BackupIndexImportResult> = withContext(Dispatchers.IO) {
         try {
-            val (folders, files, chunks) = IndexBackupManager.parseFromJson(rawJson)
+            val unwrapped = IndexBackupManager.unwrapOrDecryptIndexJson(
+                rawJson = rawJson,
+                key = KeystoreSecretStore.getFilesMasterKey()
+            )
+            val (folders, files, chunks) = IndexBackupManager.parseFromJson(unwrapped)
             dao.upsertFolders(folders)
             dao.upsertFiles(files)
             dao.upsertChunks(chunks)
@@ -1329,48 +1582,91 @@ class TelefyRepository(
             )
             Result.success(result)
         } catch (e: Exception) {
-            log("Index Import Failed", e.localizedMessage ?: "Invalid JSON format", "ERROR")
+            log("Index Import Failed", e.localizedMessage ?: "Invalid or undecryptable JSON", "ERROR")
             Result.failure(e)
+        }
+    }
+
+    suspend fun getFreeSpaceSummary(): FreeSpaceSummary = withContext(Dispatchers.IO) {
+        val verifiedFiles = dao.getVerifiedUploadedFiles()
+        var reclaimableBytes = 0L
+        var fileCount = 0
+        for (file in verifiedFiles) {
+            val chunks = dao.getChunksForFile(file.id)
+            if (chunks.isEmpty() || chunks.any { it.telegramFileId.isNullOrBlank() }) continue
+            var fileBytes = 0L
+            for (chunk in chunks) {
+                val f = chunk.localPath?.let { File(it) }?.takeIf { it.exists() && it.isFile }
+                if (f != null) fileBytes += f.length()
+            }
+            if (fileBytes > 0L) {
+                reclaimableBytes += fileBytes
+                fileCount++
+            }
+        }
+        FreeSpaceSummary(fileCount = fileCount, reclaimableBytes = reclaimableBytes)
+    }
+
+    suspend fun freeUpVerifiedLocalCopies(): FreeSpaceSummary = withContext(Dispatchers.IO) {
+        val verifiedFiles = dao.getVerifiedUploadedFiles()
+        var freedBytes = 0L
+        var freedFiles = 0
+        for (file in verifiedFiles) {
+            val chunks = dao.getChunksForFile(file.id)
+            if (chunks.isEmpty() || chunks.any { it.telegramFileId.isNullOrBlank() }) continue
+            var deletedAny = false
+            val updatedChunks = chunks.map { chunk ->
+                val localFile = chunk.localPath?.let { File(it) }
+                if (localFile != null && localFile.exists()) {
+                    val len = localFile.length()
+                    if (localFile.delete()) {
+                        freedBytes += len
+                        deletedAny = true
+                        chunk.copy(localPath = null)
+                    } else chunk
+                } else chunk
+            }
+            if (deletedAny) {
+                dao.upsertChunks(updatedChunks)
+                freedFiles++
+            }
+        }
+        if (freedFiles > 0) {
+            log(
+                action = "Space Freed",
+                detail = "Removed local copies for $freedFiles verified file(s), freeing ${Formatters.formatBytes(freedBytes)}.",
+                level = "SUCCESS"
+            )
+        }
+        FreeSpaceSummary(fileCount = freedFiles, reclaimableBytes = freedBytes)
+    }
+
+    suspend fun exportActivityLogsToText(): String = withContext(Dispatchers.IO) {
+        val logs = dao.getAllActivityLogsOnce()
+        buildString {
+            appendLine("=== Telefy Photos Activity Log ===")
+            appendLine("Exported: ${Formatters.formatDateTime(System.currentTimeMillis())}")
+            appendLine("Total Entries: ${logs.size}")
+            appendLine()
+            logs.forEach { entry ->
+                appendLine("[${Formatters.formatDateTime(entry.timestamp)}] [${entry.level}] ${entry.action} — ${entry.detail}")
+            }
         }
     }
 
     // Preferences & Vault Key
     suspend fun setDarkTheme(enabled: Boolean) = prefs.setDarkTheme(enabled)
     suspend fun setChunkSizeMb(mb: Int) = prefs.setChunkSizeMb(mb)
-    suspend fun setTelegramCredentials(token: String, chatId: String) {
-        prefs.setTelegramCredentials(token, chatId)
-        log("Telegram Settings Saved", if (token.isNotBlank()) "Telegram Bot API Endpoint enabled." else "Switched to Local Room Fallback Mode.", "INFO")
+    suspend fun setTelegramCredentials(token: String, chatId: String, customBaseUrl: String? = null) {
+        prefs.setTelegramCredentials(token, chatId, customBaseUrl)
+        log("Telegram Settings Saved", if (token.isNotBlank()) "Telegram Bot API Endpoint encrypted & saved." else "Switched to Local Room Storage.", "INFO")
     }
-    suspend fun saveTelegramPhoneSession(
-        countryCode: String,
-        phoneNumber: String,
-        apiId: String,
-        apiHash: String,
-        storageTarget: String,
-        accountName: String
-    ) {
-        prefs.saveTelegramPhoneSession(
-            countryCode = countryCode,
-            phoneNumber = phoneNumber,
-            apiId = apiId,
-            apiHash = apiHash,
-            storageTarget = storageTarget,
-            accountName = accountName
-        )
-        log(
-            action = "Telegram Account Connected",
-            detail = "Authenticated ${countryCode.trim()} ${phoneNumber.trim()} -> $storageTarget.",
-            level = "SUCCESS"
-        )
-    }
-    suspend fun setTelegramStorageTarget(target: String) {
-        prefs.setTelegramStorageTarget(target)
-        log("Storage Target Updated", "Telegram destination switched to $target.", "INFO")
-    }
-    suspend fun clearTelegramPhoneSession() {
-        prefs.clearTelegramPhoneSession()
-        log("Telegram Account Disconnected", "Switched Telegram session to disconnected state.", "INFO")
-    }
+    suspend fun setCustomBotApiUrl(url: String) = prefs.setCustomBotApiUrl(url)
+    suspend fun setWifiOnlyUpload(enabled: Boolean) = prefs.setWifiOnlyUpload(enabled)
+    suspend fun setChargingOnlyUpload(enabled: Boolean) = prefs.setChargingOnlyUpload(enabled)
+    suspend fun setMobileDataLimitMb(limitMb: Int) = prefs.setMobileDataLimitMb(limitMb)
+    suspend fun setEncryptAllFiles(enabled: Boolean) = prefs.setEncryptAllFiles(enabled)
+    suspend fun setAppLanguage(langCode: String) = prefs.setAppLanguage(langCode)
     suspend fun setCompressPhotosOnUpload(enabled: Boolean) = prefs.setCompressPhotosOnUpload(enabled)
     suspend fun setAutoBackupEnabled(enabled: Boolean) = prefs.setAutoBackupEnabled(enabled)
     suspend fun setAutoSyncTelegramOnOpen(enabled: Boolean) = prefs.setAutoSyncTelegramOnOpen(enabled)
@@ -1842,32 +2138,20 @@ class TelefyRepository(
         file: File,
         uploadFileName: String,
         caption: String,
-        maxAttempts: Int = 3
+        maxAttempts: Int = 4,
+        baseUrl: String? = null,
+        onAttemptFailed: suspend (attempt: Int, error: String, waitSeconds: Long) -> Unit = { _, _, _ -> }
     ): com.example.data.telegram.TelegramUploadResult {
-        var lastResult = com.example.data.telegram.TelegramUploadResult(false, error = "Upload not started")
-        repeat(maxAttempts) { attempt ->
-            val res = telegramClient.sendDocument(
-                botToken = botToken,
-                chatId = chatId,
-                file = file,
-                uploadFileName = uploadFileName,
-                caption = caption
-            )
-            lastResult = res
-            if (res.ok && !res.fileId.isNullOrBlank()) return res
-
-            val err = res.error.orEmpty()
-            val retryAfterSec = Regex("retry after (\\d+)", RegexOption.IGNORE_CASE)
-                .find(err)?.groupValues?.getOrNull(1)?.toLongOrNull()
-            if (attempt < maxAttempts - 1) {
-                val waitMs = when {
-                    retryAfterSec != null -> (retryAfterSec.coerceIn(1L, 15L) * 1000L)
-                    else -> (attempt + 1) * 1500L
-                }
-                delay(waitMs)
-            }
-        }
-        return lastResult
+        return telegramClient.sendDocumentWithRetry(
+            botToken = botToken,
+            chatId = chatId,
+            file = file,
+            uploadFileName = uploadFileName,
+            caption = caption,
+            baseUrl = baseUrl,
+            maxAttempts = maxAttempts,
+            onAttemptFailed = onAttemptFailed
+        )
     }
 
     suspend fun backupAllPendingPhotos(
@@ -1936,6 +2220,10 @@ class TelefyRepository(
                 )
             )
 
+            val customBaseUrl = settings.customBotApiUrl.ifBlank { null }
+            val maxTgUploadBytes = TelegramBotClient.maxChunkBytes(customBaseUrl)
+            var thumbTgId = file.thumbnailTelegramFileId
+            var thumbLocalPath = file.thumbnailLocalPath
             var firstTgId: String? = null
             var firstMsgId: Long? = null
             var allOk = chunks.isNotEmpty()
@@ -1950,7 +2238,7 @@ class TelefyRepository(
                         firstTgId = chunk.telegramFileId
                         firstMsgId = chunk.telegramMessageId
                     }
-                    updatedChunks += chunk
+                    updatedChunks += chunk.copy(uploadStatus = "COMPLETED", lastError = null)
                     uploadedBytes += chunk.sizeBytes
                     continue
                 }
@@ -1960,17 +2248,35 @@ class TelefyRepository(
                 if (localFile == null) {
                     allOk = false
                     lastError = "Local file copy missing on device (re-import this photo)"
-                    updatedChunks += chunk
+                    updatedChunks += chunk.copy(uploadStatus = "FAILED", lastError = lastError)
                     continue
                 }
 
-                // Telegram Bot API enforces a 50 MB max upload per document — safely split if oversized
-                val maxTgUploadBytes = 48L * 1024L * 1024L
+                val netErr = checkNetworkAllowance(settings, localFile.length())
+                if (netErr != null) {
+                    allOk = false
+                    lastError = netErr
+                    updatedChunks += chunk.copy(uploadStatus = "PENDING", lastError = netErr)
+                    continue
+                }
+
+                // Generate small thumbnail once for images if missing (original bytes stay untouched)
+                if (cIdx == 0 && thumbLocalPath.isNullOrBlank() && file.mimeType.startsWith("image/", ignoreCase = true)) {
+                    val thumbDest = File(thumbsRootDir, "${file.id}_thumb.jpg")
+                    TelegramBotClient.generateThumbnailFile(localFile, thumbDest)?.let {
+                        thumbLocalPath = it.absolutePath
+                    }
+                }
+
+                dao.updateChunkUploadState(chunk.id, "UPLOADING", chunk.retryCount, null, chunk.telegramFileId, chunk.telegramMessageId)
+
+                // Enforce 19 MB max chunk size on standard Telegram Bot API (larger only with custom endpoint)
                 if (localFile.length() > maxTgUploadBytes) {
-                    val splitSize = 20L * 1024L * 1024L
+                    val splitSize = minOf(19L * 1024L * 1024L, maxTgUploadBytes)
                     var partIdx = 0
                     var splitOk = true
                     var partUploadedBytes = 0L
+                    var retriesUsed = chunk.retryCount
                     val buf = ByteArray(64 * 1024)
                     val tempDir = File(chunksRootDir, "${file.id}/resplit").apply { mkdirs() }
                     FileInputStream(localFile).use { input ->
@@ -1999,10 +2305,16 @@ class TelefyRepository(
                                 chatId = settings.telegramChatId,
                                 file = tempPart,
                                 uploadFileName = "${file.name}.part%03d".format(partIdx),
-                                caption = "Telefy Photos Backup • ${file.name} (${partIdx + 1})"
+                                caption = "Telefy Photos Backup • ${file.name} (${partIdx + 1})",
+                                baseUrl = customBaseUrl,
+                                onAttemptFailed = { attempt, err, _ ->
+                                    retriesUsed = attempt
+                                    dao.updateChunkUploadState(chunk.id, "UPLOADING", retriesUsed, err, firstTgId, firstMsgId)
+                                }
                             )
                             tempPart.delete()
                             if (resPart.ok && !resPart.fileId.isNullOrBlank()) {
+                                recordUploadDataIfMetered(written)
                                 if (firstTgId == null) {
                                     firstTgId = resPart.fileId
                                     firstMsgId = resPart.messageId
@@ -2025,37 +2337,63 @@ class TelefyRepository(
                     }
                     tempDir.deleteRecursively()
                     if (!splitOk) allOk = false
-                    updatedChunks += chunk.copy(
+                    val statusStr = if (splitOk && firstTgId != null) "COMPLETED" else "FAILED"
+                    val updated = chunk.copy(
                         telegramFileId = firstTgId ?: chunk.telegramFileId,
-                        telegramMessageId = firstMsgId ?: chunk.telegramMessageId
+                        telegramMessageId = firstMsgId ?: chunk.telegramMessageId,
+                        uploadStatus = statusStr,
+                        retryCount = retriesUsed,
+                        lastError = if (splitOk) null else lastError
                     )
+                    dao.upsertChunks(listOf(updated))
+                    updatedChunks += updated
                     uploadedBytes += localFile.length()
                     continue
                 }
 
+                var retriesUsed = chunk.retryCount
                 val uploadName = if (chunks.size > 1) "${file.name}.part%03d".format(chunk.chunkIndex) else file.name
                 val res = sendDocumentWithRetry(
                     botToken = settings.telegramBotToken,
                     chatId = settings.telegramChatId,
                     file = localFile,
                     uploadFileName = uploadName,
-                    caption = "Telefy Photos Backup • ${file.name}"
+                    caption = "Telefy Photos Backup • ${file.name}",
+                    baseUrl = customBaseUrl,
+                    onAttemptFailed = { attempt, err, waitSec ->
+                        retriesUsed = attempt
+                        val errMsg = if (waitSec > 0) "$err (retry in ${waitSec}s)" else err
+                        dao.updateChunkUploadState(chunk.id, "UPLOADING", retriesUsed, errMsg, null, null)
+                        updateTask(taskId) {
+                            it.copy(detailMessage = "Chunk ${cIdx + 1} retry #$attempt (${waitSec}s wait)...")
+                        }
+                    }
                 )
 
-                if (res.ok && !res.fileId.isNullOrBlank()) {
+                val updatedChunk = if (res.ok && !res.fileId.isNullOrBlank()) {
+                    recordUploadDataIfMetered(localFile.length())
                     if (firstTgId == null) {
                         firstTgId = res.fileId
                         firstMsgId = res.messageId
                     }
-                    updatedChunks += chunk.copy(
+                    chunk.copy(
                         telegramFileId = res.fileId,
-                        telegramMessageId = res.messageId
+                        telegramMessageId = res.messageId,
+                        uploadStatus = "COMPLETED",
+                        retryCount = retriesUsed,
+                        lastError = null
                     )
                 } else {
                     allOk = false
                     lastError = res.error ?: "Telegram upload rejected"
-                    updatedChunks += chunk
+                    chunk.copy(
+                        uploadStatus = "FAILED",
+                        retryCount = retriesUsed,
+                        lastError = lastError
+                    )
                 }
+                dao.upsertChunks(listOf(updatedChunk))
+                updatedChunks += updatedChunk
                 uploadedBytes += localFile.length()
                 updateTask(taskId) {
                     it.copy(
@@ -2066,12 +2404,35 @@ class TelefyRepository(
                 }
             }
 
+            // Upload thumbnail separately for images so future restores show previews immediately
+            if (thumbTgId.isNullOrBlank() && !thumbLocalPath.isNullOrBlank()) {
+                val thumbFile = File(thumbLocalPath!!)
+                if (thumbFile.exists() && thumbFile.length() > 0L) {
+                    val tRes = sendDocumentWithRetry(
+                        botToken = settings.telegramBotToken,
+                        chatId = settings.telegramChatId,
+                        file = thumbFile,
+                        uploadFileName = "thumb_${file.id.take(8)}.jpg",
+                        caption = "Telefy Thumbnail • ${file.name}",
+                        baseUrl = customBaseUrl,
+                        maxAttempts = 2
+                    )
+                    if (tRes.ok && !tRes.fileId.isNullOrBlank()) {
+                        thumbTgId = tRes.fileId
+                        recordUploadDataIfMetered(thumbFile.length())
+                    }
+                }
+            }
+
             if (updatedChunks.isNotEmpty()) dao.upsertChunks(updatedChunks)
             if (firstTgId != null) {
                 dao.upsertFile(
                     file.copy(
                         telegramFileId = firstTgId,
                         telegramMessageId = firstMsgId,
+                        thumbnailLocalPath = thumbLocalPath,
+                        thumbnailTelegramFileId = thumbTgId,
+                        isVerified = allOk,
                         storageMode = "TELEGRAM_SYNCED",
                         updatedAt = System.currentTimeMillis()
                     )

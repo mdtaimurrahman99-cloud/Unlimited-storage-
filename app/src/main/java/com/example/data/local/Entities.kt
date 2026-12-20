@@ -36,12 +36,15 @@ data class FileEntity(
     val encryptedMetaIv: String? = null,
     val isSplit: Boolean = false,
     val chunkCount: Int = 1,
-    val chunkSizeBytes: Long = 20L * 1024L * 1024L,
+    val chunkSizeBytes: Long = 19L * 1024L * 1024L,
     val telegramFileId: String? = null,
     val telegramMessageId: Long? = null,
     val storageMode: String = "LOCAL_FALLBACK",
     val sha256: String = "",
     val caption: String = "",
+    val thumbnailTelegramFileId: String? = null,
+    val thumbnailLocalPath: String? = null,
+    val isVerified: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
@@ -68,7 +71,10 @@ data class ChunkEntity(
     val telegramMessageId: Long? = null,
     val sha256: String = "",
     val isEncrypted: Boolean = false,
-    val ivBase64: String? = null
+    val ivBase64: String? = null,
+    val uploadStatus: String = "PENDING",
+    val retryCount: Int = 0,
+    val lastError: String? = null
 )
 
 @Entity(tableName = "activity_logs")

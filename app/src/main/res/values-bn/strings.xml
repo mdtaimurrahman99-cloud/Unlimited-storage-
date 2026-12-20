@@ -1,0 +1,64 @@
+<resources>
+    <string name="app_name">Telefy Cloud</string>
+
+    <!-- Navigation -->
+    <string name="nav_photos">ছবি</string>
+    <string name="nav_collections">সংগ্রহ</string>
+    <string name="nav_search">খুঁজুন</string>
+    <string name="nav_locked">লকড</string>
+    <string name="nav_backup">ব্যাকআপ</string>
+
+    <!-- Settings / Backup -->
+    <string name="settings_title">ব্যাকআপ ও স্টোরেজ</string>
+    <string name="storage_overview">স্টোরেজ ব্যবহার</string>
+    <string name="view_storage_details">বিস্তারিত দেখুন</string>
+    <string name="free_up_space">জায়গা খালি করুন</string>
+    <string name="free_up_space_desc">Telegram-এ যাচাইকৃত ফাইলের শুধু ডিভাইস কপি মুছুন।</string>
+    <string name="free_up_confirm_title">ডিভাইসের জায়গা খালি করবেন?</string>
+    <string name="free_up_confirm_body">%1$d টি যাচাইকৃত ফাইলের (%2$s) লোকাল কপি মুছে ফেলা হবে। থাম্বনেইল ও Telegram ব্যাকআপ নিরাপদ থাকবে।</string>
+    <string name="cancel">বাতিল</string>
+    <string name="confirm">লোকাল কপি মুছুন</string>
+
+    <!-- Telegram Connection -->
+    <string name="tg_connection_title">Telegram বট কানেকশন</string>
+    <string name="tg_custom_endpoint">কাস্টম Bot API URL (ঐচ্ছিক)</string>
+    <string name="tg_custom_endpoint_hint">সাধারণ api.telegram.org-এ সর্বোচ্চ ১৯ MB চাঙ্ক অনুমোদিত। বড় চাঙ্কের জন্য কাস্টম সার্ভার URL দিন।</string>
+    <string name="save">সেভ করুন</string>
+    <string name="test">টেস্ট করুন</string>
+
+    <!-- Background Sync & Constraints -->
+    <string name="sync_constraints_title">সিঙ্ক শর্ত ও নিরাপত্তা</string>
+    <string name="wifi_only">শুধু Wi-Fi-এ আপলোড</string>
+    <string name="wifi_only_desc">মোবাইল ডেটায় ব্যাকগ্রাউন্ড আপলোড বন্ধ রাখুন</string>
+    <string name="charging_only">শুধু চার্জে থাকা অবস্থায়</string>
+    <string name="charging_only_desc">চার্জার সংযুক্ত থাকলেই ব্যাকগ্রাউন্ড সিঙ্ক চলবে</string>
+    <string name="mobile_data_limit">দৈনিক মোবাইল ডেটা সীমা</string>
+    <string name="unlimited">সীমাহীন</string>
+    <string name="encrypt_all_files">সব ফাইল এনক্রিপ্ট করুন (AES-256)</string>
+    <string name="encrypt_all_files_desc">Vault ছাড়াও সব ফাইল Keystore কী দিয়ে এনক্রিপ্ট করে আপলোড হবে</string>
+    <string name="run_bg_sync">এখনই ব্যাকগ্রাউন্ড সিঙ্ক চালান</string>
+
+    <!-- Pinned Index -->
+    <string name="index_backup_title">এনক্রিপ্টেড ইনডেক্স ব্যাকআপ</string>
+    <string name="backup_pin_index">ইনডেক্স ব্যাকআপ ও পিন</string>
+    <string name="restore_pinned_index">পিনড ইনডেক্স থেকে রিস্টোর</string>
+    <string name="export_logs">অ্যাক্টিভিটি লগ এক্সপোর্ট</string>
+
+    <!-- Language -->
+    <string name="language_title">ভাষা</string>
+    <string name="lang_system">সিস্টেম</string>
+    <string name="lang_english">English</string>
+    <string name="lang_bengali">বাংলা</string>
+
+    <!-- Vault -->
+    <string name="vault_title">লকড ফোল্ডার</string>
+    <string name="vault_setup_title">লকড ফোল্ডার সেটআপ</string>
+    <string name="vault_unlock_biometric">ফিঙ্গারপ্রিন্ট / বায়োমেট্রিক আনলক</string>
+    <string name="vault_unlock_pin">লকড ফোল্ডার আনলক</string>
+
+    <!-- Duplicate Dialog -->
+    <string name="duplicate_title">ডুপ্লিকেট ফাইল পাওয়া গেছে</string>
+    <string name="duplicate_body">নির্বাচিত %1$d টি ফাইল আগেই লাইব্রেরিতে আছে (SHA-256 মিল)। এগুলো বাদ দেবেন নাকি আবার আপলোড করবেন?</string>
+    <string name="skip_duplicates">ডুপ্লিকেট বাদ দিন</string>
+    <string name="upload_anyway">তবুও আপলোড করুন</string>
+</resources>

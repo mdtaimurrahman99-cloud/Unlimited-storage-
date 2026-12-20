@@ -1,10 +1,12 @@
 package com.example.data.backup
 
+import com.example.data.crypto.VaultCryptoManager
 import com.example.data.local.ChunkEntity
 import com.example.data.local.FileEntity
 import com.example.data.local.FolderEntity
 import org.json.JSONArray
 import org.json.JSONObject
+import javax.crypto.SecretKey
 
 data class BackupIndexImportResult(
     val foldersImported: Int,
@@ -13,6 +15,7 @@ data class BackupIndexImportResult(
 )
 
 object IndexBackupManager {
+    private const val ENVELOPE_SCHEMA = "telefy_encrypted_index_v1"
 
     fun exportToJson(
         folders: List<FolderEntity>,
@@ -21,7 +24,7 @@ object IndexBackupManager {
         telegramChatId: String
     ): String {
         val root = JSONObject()
-        root.put("schema", "telefy_cloud_backup_v1")
+        root.put("schema", "telefy_cloud_backup_v3")
         root.put("exportedAt", System.currentTimeMillis())
         root.put("telegramChatId", telegramChatId)
 
@@ -51,6 +54,7 @@ object IndexBackupManager {
                 put("sizeBytes", file.sizeBytes)
                 put("folderId", file.folderId ?: JSONObject.NULL)
                 put("isStarred", file.isStarred)
+                put("isArchived", file.isArchived)
                 put("isTrashed", file.isTrashed)
                 put("trashedAt", file.trashedAt ?: JSONObject.NULL)
                 put("isVault", file.isVault)
@@ -64,6 +68,10 @@ object IndexBackupManager {
                 put("telegramMessageId", file.telegramMessageId ?: JSONObject.NULL)
                 put("storageMode", file.storageMode)
                 put("sha256", file.sha256)
+                put("caption", file.caption)
+                put("thumbnailTelegramFileId", file.thumbnailTelegramFileId ?: JSONObject.NULL)
+                put("thumbnailLocalPath", file.thumbnailLocalPath ?: JSONObject.NULL)
+                put("isVerified", file.isVerified)
                 put("createdAt", file.createdAt)
                 put("updatedAt", file.updatedAt)
             })
@@ -83,11 +91,48 @@ object IndexBackupManager {
                 put("sha256", c.sha256)
                 put("isEncrypted", c.isEncrypted)
                 put("ivBase64", c.ivBase64 ?: JSONObject.NULL)
+                put("uploadStatus", c.uploadStatus)
+                put("retryCount", c.retryCount)
+                put("lastError", c.lastError ?: JSONObject.NULL)
             })
         }
         root.put("chunks", chunkArr)
 
         return root.toString(2)
+    }
+
+    /**
+     * Wraps the raw index JSON into an AES-256-GCM encrypted envelope JSON string.
+     */
+    fun encryptIndexJson(plainJson: String, key: SecretKey): String {
+        val (cipherB64, ivB64) = VaultCryptoManager.encryptString(plainJson, key)
+        return JSONObject().apply {
+            put("schema", ENVELOPE_SCHEMA)
+            put("iv", ivB64)
+            put("payload", cipherB64)
+            put("createdAt", System.currentTimeMillis())
+        }.toString(2)
+    }
+
+    /**
+     * Detects whether [rawJson] is an encrypted envelope and decrypts it using [key].
+     * Plaintext v1/v3 backup JSON is also supported seamlessly.
+     */
+    fun unwrapOrDecryptIndexJson(rawJson: String, key: SecretKey?): String {
+        val obj = JSONObject(rawJson)
+        if (obj.optString("schema") == ENVELOPE_SCHEMA) {
+            val activeKey = key ?: throw IllegalStateException("Decryption key required for encrypted index.")
+            val iv = obj.getString("iv")
+            val payload = obj.getString("payload")
+            return VaultCryptoManager.decryptString(payload, iv, activeKey)
+        }
+        return rawJson
+    }
+
+    fun isEncryptedEnvelope(rawJson: String): Boolean {
+        return runCatching {
+            JSONObject(rawJson).optString("schema") == ENVELOPE_SCHEMA
+        }.getOrDefault(false)
     }
 
     fun parseFromJson(jsonText: String): Triple<List<FolderEntity>, List<FileEntity>, List<ChunkEntity>> {
@@ -123,6 +168,7 @@ object IndexBackupManager {
                 sizeBytes = obj.optLong("sizeBytes", 0L),
                 folderId = obj.optStringOrNull("folderId"),
                 isStarred = obj.optBoolean("isStarred", false),
+                isArchived = obj.optBoolean("isArchived", false),
                 isTrashed = obj.optBoolean("isTrashed", false),
                 trashedAt = obj.optLongOrNull("trashedAt"),
                 isVault = obj.optBoolean("isVault", false),
@@ -131,11 +177,15 @@ object IndexBackupManager {
                 encryptedMetaIv = obj.optStringOrNull("encryptedMetaIv"),
                 isSplit = obj.optBoolean("isSplit", false),
                 chunkCount = obj.optInt("chunkCount", 1),
-                chunkSizeBytes = obj.optLong("chunkSizeBytes", 20L * 1024L * 1024L),
+                chunkSizeBytes = obj.optLong("chunkSizeBytes", 19L * 1024L * 1024L),
                 telegramFileId = obj.optStringOrNull("telegramFileId"),
                 telegramMessageId = obj.optLongOrNull("telegramMessageId"),
                 storageMode = obj.optString("storageMode", "LOCAL_FALLBACK"),
                 sha256 = obj.optString("sha256", ""),
+                caption = obj.optString("caption", ""),
+                thumbnailTelegramFileId = obj.optStringOrNull("thumbnailTelegramFileId"),
+                thumbnailLocalPath = obj.optStringOrNull("thumbnailLocalPath"),
+                isVerified = obj.optBoolean("isVerified", false),
                 createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
                 updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
             )
@@ -144,17 +194,21 @@ object IndexBackupManager {
         val chunkArr = root.optJSONArray("chunks") ?: JSONArray()
         for (i in 0 until chunkArr.length()) {
             val obj = chunkArr.getJSONObject(i)
+            val tgId = obj.optStringOrNull("telegramFileId")
             chunks += ChunkEntity(
                 id = obj.getString("id"),
                 fileId = obj.getString("fileId"),
                 chunkIndex = obj.optInt("chunkIndex", 0),
                 sizeBytes = obj.optLong("sizeBytes", 0L),
                 localPath = obj.optStringOrNull("localPath"),
-                telegramFileId = obj.optStringOrNull("telegramFileId"),
+                telegramFileId = tgId,
                 telegramMessageId = obj.optLongOrNull("telegramMessageId"),
                 sha256 = obj.optString("sha256", ""),
                 isEncrypted = obj.optBoolean("isEncrypted", false),
-                ivBase64 = obj.optStringOrNull("ivBase64")
+                ivBase64 = obj.optStringOrNull("ivBase64"),
+                uploadStatus = obj.optString("uploadStatus", if (!tgId.isNullOrBlank()) "COMPLETED" else "PENDING"),
+                retryCount = obj.optInt("retryCount", 0),
+                lastError = obj.optStringOrNull("lastError")
             )
         }
 

@@ -1,15 +1,20 @@
 package com.example
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -42,8 +47,10 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,7 +63,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +81,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -95,8 +105,10 @@ import com.example.ui.screens.MediaPreviewModal
 import com.example.ui.screens.MemoryStoryModal
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.StorageUsageSheet
 import com.example.ui.screens.TransferQueueBottomSheet
 import com.example.ui.screens.VaultScreen
+import java.util.Locale
 import com.example.ui.theme.LiquidGlassBackdrop
 import com.example.ui.theme.OutfitFamily
 import com.example.ui.theme.PhotosBlue
@@ -109,7 +121,7 @@ import com.example.ui.viewmodel.MainTab
 import com.example.ui.viewmodel.TelefyUiState
 import com.example.ui.viewmodel.TelefyViewModel
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -129,12 +141,26 @@ class MainActivity : ComponentActivity() {
                 }
             )
             val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val baseContext = LocalContext.current
+            val localizedContext = remember(state.settings.appLanguage, baseContext) {
+                when (state.settings.appLanguage) {
+                    "en", "bn" -> {
+                        val locale = Locale.forLanguageTag(state.settings.appLanguage)
+                        val config = Configuration(baseContext.resources.configuration)
+                        config.setLocale(locale)
+                        baseContext.createConfigurationContext(config)
+                    }
+                    else -> baseContext
+                }
+            }
 
-            TelefyCloudTheme(darkTheme = state.settings.isDarkTheme) {
-                TelefyRootApp(
-                    state = state,
-                    viewModel = viewModel
-                )
+            CompositionLocalProvider(LocalContext provides localizedContext) {
+                TelefyCloudTheme(darkTheme = state.settings.isDarkTheme) {
+                    TelefyRootApp(
+                        state = state,
+                        viewModel = viewModel
+                    )
+                }
             }
         }
     }
@@ -149,6 +175,22 @@ fun TelefyRootApp(
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingExportFile by remember { mutableStateOf<DisplayFile?>(null) }
     var sidebarCollapsed by remember { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Graceful handling: notifications stay optional if denied */ }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.onAppResumed()
@@ -213,6 +255,12 @@ fun TelefyRootApp(
         if (srcUri != null) viewModel.importBackupIndexFromUri(srcUri)
     }
 
+    val exportLogLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { destUri: Uri? ->
+        if (destUri != null) viewModel.exportActivityLogsToUri(destUri)
+    }
+
     val watchFolderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { treeUri: Uri? ->
@@ -252,14 +300,15 @@ fun TelefyRootApp(
                     ) {
                         MainTab.entries.forEach { tab ->
                             val selected = state.currentTab == tab
+                            val labelText = localizedTabLabel(tab)
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { viewModel.selectTab(tab) },
                                 icon = {
-                                    TabNavIcon(tab = tab, selected = selected)
+                                    TabNavIcon(tab = tab, label = labelText, selected = selected)
                                 },
                                 label = if (!sidebarCollapsed) {
-                                    { Text(tab.label, maxLines = 1) }
+                                    { Text(labelText, maxLines = 1) }
                                 } else null
                             )
                         }
@@ -295,15 +344,16 @@ fun TelefyRootApp(
                             ) {
                                 MainTab.entries.forEach { tab ->
                                     val selected = state.currentTab == tab
+                                    val labelText = localizedTabLabel(tab)
                                     NavigationBarItem(
                                         selected = selected,
                                         onClick = { viewModel.selectTab(tab) },
                                         icon = {
-                                            TabNavIcon(tab = tab, selected = selected)
+                                            TabNavIcon(tab = tab, label = labelText, selected = selected)
                                         },
                                         label = {
                                             Text(
-                                                text = tab.label,
+                                                text = labelText,
                                                 style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                                 maxLines = 1,
@@ -375,6 +425,9 @@ fun TelefyRootApp(
                                 },
                                 onImportIndexJson = {
                                     importIndexLauncher.launch(arrayOf("application/json", "*/*"))
+                                },
+                                onExportLogs = {
+                                    exportLogLauncher.launch("telefy_activity_log_${System.currentTimeMillis()}.txt")
                                 }
                             )
                         }
@@ -397,7 +450,44 @@ fun TelefyRootApp(
         ActivityBottomSheet(
             state = state,
             viewModel = viewModel,
+            onExportLogs = {
+                exportLogLauncher.launch("telefy_activity_log_${System.currentTimeMillis()}.txt")
+            },
             onDismiss = { viewModel.setShowActivitySheet(false) }
+        )
+    }
+
+    if (state.showStorageSheet) {
+        StorageUsageSheet(
+            state = state,
+            onFreeUpConfirmed = viewModel::freeUpVerifiedSpace,
+            onDismiss = { viewModel.setShowStorageSheet(false) }
+        )
+    }
+
+    state.duplicatePrompt?.let { prompt ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissDuplicatePrompt,
+            title = { Text(stringResource(R.string.duplicate_title)) },
+            text = {
+                Text(stringResource(R.string.duplicate_body, prompt.duplicates.size))
+            },
+            confirmButton = {
+                Button(
+                    onClick = viewModel::skipDuplicatesAndUpload,
+                    modifier = Modifier.testTag("skip_duplicates_button")
+                ) {
+                    Text(stringResource(R.string.skip_duplicates))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = viewModel::uploadAllIncludingDuplicates,
+                    modifier = Modifier.testTag("upload_anyway_button")
+                ) {
+                    Text(stringResource(R.string.upload_anyway))
+                }
+            }
         )
     }
 
@@ -579,8 +669,18 @@ private fun TelefyPinwheelLogo(modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun localizedTabLabel(tab: MainTab): String = when (tab) {
+    MainTab.GALLERY -> stringResource(R.string.nav_photos)
+    MainTab.DRIVE -> stringResource(R.string.nav_collections)
+    MainTab.SEARCH -> stringResource(R.string.nav_search)
+    MainTab.VAULT -> stringResource(R.string.nav_locked)
+    MainTab.SETTINGS -> stringResource(R.string.nav_backup)
+}
+
+@Composable
 private fun TabNavIcon(
     tab: MainTab,
+    label: String,
     selected: Boolean
 ) {
     val icon: ImageVector = when (tab) {
@@ -590,5 +690,5 @@ private fun TabNavIcon(
         MainTab.VAULT -> if (selected) Icons.Rounded.Lock else Icons.Outlined.Lock
         MainTab.SETTINGS -> if (selected) Icons.Rounded.CloudDone else Icons.Outlined.CloudDone
     }
-    Icon(icon, contentDescription = tab.label, modifier = Modifier.size(22.dp))
+    Icon(icon, contentDescription = label, modifier = Modifier.size(22.dp))
 }

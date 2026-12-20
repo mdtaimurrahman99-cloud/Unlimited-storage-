@@ -2,9 +2,15 @@ package com.example.data.crypto
 
 import android.util.Base64
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Cipher
+import javax.crypto.CipherInputStream
+import javax.crypto.CipherOutputStream
 import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
@@ -16,14 +22,29 @@ data class EncryptedBytesResult(
     val ivBase64: String
 )
 
+data class StreamingEncryptResult(
+    val ivBase64: String,
+    val ivBytes: ByteArray,
+    val encryptedBytesWritten: Long
+)
+
+/**
+ * Streaming, chunk-based AES-256-GCM cryptography manager.
+ * Each chunk receives a fresh cryptographically random 12-byte IV/nonce.
+ * Uses bounded 64 KB buffers via CipherOutputStream / CipherInputStream so large
+ * videos never load fully into memory (prevents OOM).
+ */
 object VaultCryptoManager {
     private const val PBKDF2_ALGO = "PBKDF2WithHmacSHA256"
     private const val PBKDF2_ITERATIONS = 100_000
     private const val KEY_LENGTH_BITS = 256
-    private const val GCM_IV_LENGTH = 12
-    private const val GCM_TAG_LENGTH_BITS = 128
+    const val GCM_IV_LENGTH = 12
+    const val GCM_TAG_LENGTH_BITS = 128
+    private const val STREAM_BUFFER_BYTES = 64 * 1024
 
     private val secureRandom = SecureRandom()
+
+    fun generateRandomIv(): ByteArray = ByteArray(GCM_IV_LENGTH).also { secureRandom.nextBytes(it) }
 
     fun generateSaltBase64(): String {
         val salt = ByteArray(16)
@@ -57,9 +78,94 @@ object VaultCryptoManager {
         }
     }
 
+    /**
+     * Streams plaintext from [input] into [output] encrypted with AES-256-GCM
+     * using a fresh random 12-byte IV/nonce. Safe for huge videos without OOM.
+     */
+    fun encryptStream(
+        input: InputStream,
+        output: OutputStream,
+        key: SecretKey,
+        ivBytes: ByteArray = generateRandomIv()
+    ): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_LENGTH_BITS, ivBytes))
+        val buf = ByteArray(STREAM_BUFFER_BYTES)
+        CipherOutputStream(output, cipher).use { cipherOut ->
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                cipherOut.write(buf, 0, read)
+            }
+            cipherOut.flush()
+        }
+        return ivBytes
+    }
+
+    /**
+     * Streams AES-256-GCM ciphertext from [input] into [output] using [ivBytes].
+     * Never allocates the whole file in memory.
+     */
+    fun decryptStream(
+        input: InputStream,
+        output: OutputStream,
+        ivBytes: ByteArray,
+        key: SecretKey
+    ): Long {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_LENGTH_BITS, ivBytes))
+        val buf = ByteArray(STREAM_BUFFER_BYTES)
+        var totalWritten = 0L
+        CipherInputStream(input, cipher).use { cipherIn ->
+            while (true) {
+                val read = cipherIn.read(buf)
+                if (read <= 0) break
+                output.write(buf, 0, read)
+                totalWritten += read
+            }
+        }
+        return totalWritten
+    }
+
+    /**
+     * Encrypts a chunk file directly to [destFile] using streaming I/O and a fresh unique nonce.
+     */
+    fun encryptFileToChunk(
+        sourceFile: File,
+        destFile: File,
+        key: SecretKey
+    ): StreamingEncryptResult {
+        destFile.parentFile?.mkdirs()
+        val iv = generateRandomIv()
+        FileInputStream(sourceFile).use { input ->
+            FileOutputStream(destFile).use { output ->
+                encryptStream(input, output, key, iv)
+            }
+        }
+        return StreamingEncryptResult(
+            ivBase64 = Base64.encodeToString(iv, Base64.NO_WRAP),
+            ivBytes = iv,
+            encryptedBytesWritten = destFile.length()
+        )
+    }
+
+    /**
+     * Decrypts an encrypted chunk file into [output] using streaming I/O (bounded 64 KB buffer).
+     */
+    fun decryptChunkToStream(
+        encryptedFile: File,
+        ivBase64: String,
+        key: SecretKey,
+        output: OutputStream
+    ): Long {
+        val iv = Base64.decode(ivBase64, Base64.NO_WRAP)
+        FileInputStream(encryptedFile).use { input ->
+            return decryptStream(input, output, iv, key)
+        }
+    }
+
     fun encryptBytes(plainBytes: ByteArray, key: SecretKey): EncryptedBytesResult {
-        val iv = ByteArray(GCM_IV_LENGTH)
-        secureRandom.nextBytes(iv)
+        val iv = generateRandomIv()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
         val encrypted = cipher.doFinal(plainBytes)
@@ -89,7 +195,7 @@ object VaultCryptoManager {
     fun sha256Hex(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
-            val buf = ByteArray(64 * 1024)
+            val buf = ByteArray(STREAM_BUFFER_BYTES)
             while (true) {
                 val read = input.read(buf)
                 if (read <= 0) break

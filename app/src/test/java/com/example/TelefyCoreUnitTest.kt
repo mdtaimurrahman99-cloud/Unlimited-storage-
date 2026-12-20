@@ -1,0 +1,351 @@
+package com.example
+
+import com.example.data.backup.IndexBackupManager
+import com.example.data.crypto.VaultCryptoManager
+import com.example.data.local.ChunkEntity
+import com.example.data.local.FileEntity
+import com.example.data.local.FolderEntity
+import com.example.data.telegram.TelegramBotClient
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.util.Random
+import java.util.concurrent.TimeUnit
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class TelefyCoreUnitTest {
+
+    private lateinit var tempDir: File
+    private lateinit var server: MockWebServer
+
+    @Before
+    fun setUp() {
+        tempDir = Files.createTempDirectory("telefy_unit_test").toFile()
+        server = MockWebServer()
+        server.start()
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+        tempDir.deleteRecursively()
+    }
+
+    private fun generateAesKey(): SecretKey {
+        val gen = KeyGenerator.getInstance("AES")
+        gen.init(256)
+        return gen.generateKey()
+    }
+
+    private fun splitFileIntoChunks(source: File, chunkSizeBytes: Int, outDir: File): List<File> {
+        outDir.mkdirs()
+        val parts = mutableListOf<File>()
+        val buffer = ByteArray(16 * 1024)
+        var partIndex = 0
+        FileInputStream(source).use { input ->
+            var remainingInChunk = chunkSizeBytes
+            var partFile = File(outDir, "part_%03d.bin".format(partIndex))
+            var partOut = FileOutputStream(partFile)
+            var wroteAny = false
+            try {
+                while (true) {
+                    val toRead = minOf(buffer.size, remainingInChunk)
+                    val read = input.read(buffer, 0, toRead)
+                    if (read <= 0) break
+                    partOut.write(buffer, 0, read)
+                    wroteAny = true
+                    remainingInChunk -= read
+                    if (remainingInChunk == 0) {
+                        partOut.close()
+                        parts += partFile
+                        partIndex++
+                        remainingInChunk = chunkSizeBytes
+                        partFile = File(outDir, "part_%03d.bin".format(partIndex))
+                        partOut = FileOutputStream(partFile)
+                        wroteAny = false
+                    }
+                }
+            } finally {
+                partOut.close()
+            }
+            if (wroteAny) {
+                parts += partFile
+            } else {
+                partFile.delete()
+            }
+        }
+        return parts
+    }
+
+    private fun mergeChunks(parts: List<File>, dest: File) {
+        val buffer = ByteArray(16 * 1024)
+        FileOutputStream(dest).use { out ->
+            parts.forEach { part ->
+                FileInputStream(part).use { input ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        out.write(buffer, 0, read)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun chunkSplitAndMerge_preservesBytesAndSha256() {
+        val originalFile = File(tempDir, "sample_video.bin")
+        val payload = ByteArray(260 * 1024 + 317) // > 2 chunks of 100 KB
+        Random(42L).nextBytes(payload)
+        originalFile.writeBytes(payload)
+
+        val chunks = splitFileIntoChunks(originalFile, 100 * 1024, File(tempDir, "parts"))
+        assertEquals(3, chunks.size)
+        assertEquals(100 * 1024L, chunks[0].length())
+        assertEquals(100 * 1024L, chunks[1].length())
+        assertEquals(60 * 1024L + 317L, chunks[2].length())
+
+        val mergedFile = File(tempDir, "merged_video.bin")
+        mergeChunks(chunks, mergedFile)
+
+        assertArrayEquals(payload, mergedFile.readBytes())
+        assertEquals(
+            VaultCryptoManager.sha256Hex(originalFile),
+            VaultCryptoManager.sha256Hex(mergedFile)
+        )
+    }
+
+    @Test
+    fun streamingEncryptAndDecrypt_usesUniqueNoncesPerChunk() {
+        val key = generateAesKey()
+        val wrongKey = generateAesKey()
+
+        val sourceData = ByteArray(192 * 1024 + 55)
+        Random(1234L).nextBytes(sourceData)
+        val sourceFile = File(tempDir, "secret.bin").apply { writeBytes(sourceData) }
+
+        val plainParts = splitFileIntoChunks(sourceFile, 64 * 1024, File(tempDir, "plain_parts"))
+        assertTrue(plainParts.size >= 3)
+
+        val ivs = mutableSetOf<String>()
+        val encryptedParts = mutableListOf<Pair<File, String>>()
+
+        plainParts.forEachIndexed { idx, part ->
+            val encFile = File(tempDir, "enc_parts/chunk_$idx.enc")
+            val result = VaultCryptoManager.encryptFileToChunk(part, encFile, key)
+            assertTrue(result.encryptedBytesWritten > part.length())
+            assertEquals(VaultCryptoManager.GCM_IV_LENGTH, result.ivBytes.size)
+            assertTrue("IV must be unique per chunk", ivs.add(result.ivBase64))
+            encryptedParts += encFile to result.ivBase64
+        }
+
+        // Reassemble decrypted stream across all chunks
+        val out = ByteArrayOutputStream()
+        encryptedParts.forEach { (encFile, ivB64) ->
+            VaultCryptoManager.decryptChunkToStream(encFile, ivB64, key, out)
+        }
+        assertArrayEquals(sourceData, out.toByteArray())
+
+        // Tampered ciphertext / wrong key must not match plaintext
+        val (firstEnc, firstIv) = encryptedParts.first()
+        val badOut = ByteArrayOutputStream()
+        val failedWithWrongKey = try {
+            VaultCryptoManager.decryptChunkToStream(firstEnc, firstIv, wrongKey, badOut)
+            false
+        } catch (_: Exception) {
+            true
+        }
+        assertTrue("Decryption with wrong key should fail or produce empty invalid output", failedWithWrongKey || badOut.size() == 0)
+    }
+
+    @Test
+    fun indexBackup_encryptedEnvelopeRoundTrip_preservesV3Fields() {
+        val key = generateAesKey()
+        val folders = listOf(
+            FolderEntity(id = "f1", name = "Camera", colorKey = "blue", isStarred = true)
+        )
+        val files = listOf(
+            FileEntity(
+                id = "file1",
+                name = "IMG_001.jpg",
+                mimeType = "image/jpeg",
+                sizeBytes = 4_200_000L,
+                folderId = "f1",
+                telegramFileId = "tg_full_1",
+                telegramMessageId = 101L,
+                storageMode = "TELEGRAM_CLOUD",
+                sha256 = "abc123def456",
+                thumbnailTelegramFileId = "tg_thumb_1",
+                thumbnailLocalPath = "/tmp/thumb_1.jpg",
+                isVerified = true
+            )
+        )
+        val chunks = listOf(
+            ChunkEntity(
+                id = "c1",
+                fileId = "file1",
+                chunkIndex = 0,
+                sizeBytes = 4_200_000L,
+                telegramFileId = "tg_full_1",
+                telegramMessageId = 101L,
+                sha256 = "abc123def456",
+                isEncrypted = true,
+                ivBase64 = "c29tZWl2MTIzNDU2",
+                uploadStatus = "COMPLETED",
+                retryCount = 2,
+                lastError = "HTTP 429 retry"
+            )
+        )
+
+        val plainJson = IndexBackupManager.exportToJson(folders, files, chunks, "-100999888")
+        val envelopeJson = IndexBackupManager.encryptIndexJson(plainJson, key)
+        assertTrue(IndexBackupManager.isEncryptedEnvelope(envelopeJson))
+        assertFalse(envelopeJson.contains("IMG_001.jpg"))
+
+        val decryptedJson = IndexBackupManager.unwrapOrDecryptIndexJson(envelopeJson, key)
+        val (parsedFolders, parsedFiles, parsedChunks) = IndexBackupManager.parseFromJson(decryptedJson)
+
+        assertEquals(1, parsedFolders.size)
+        assertEquals("Camera", parsedFolders[0].name)
+
+        assertEquals(1, parsedFiles.size)
+        assertEquals("tg_thumb_1", parsedFiles[0].thumbnailTelegramFileId)
+        assertTrue(parsedFiles[0].isVerified)
+        assertEquals("abc123def456", parsedFiles[0].sha256)
+
+        assertEquals(1, parsedChunks.size)
+        assertEquals("COMPLETED", parsedChunks[0].uploadStatus)
+        assertEquals(2, parsedChunks[0].retryCount)
+        assertEquals("HTTP 429 retry", parsedChunks[0].lastError)
+    }
+
+    @Test
+    fun chunkLimit_enforces19MbOnStandardApiAndAllowsLargerOnCustomEndpoint() {
+        val mb19 = 19L * 1024L * 1024L
+        val mb45 = 45L * 1024L * 1024L
+
+        assertEquals(mb19, TelegramBotClient.maxChunkBytes(null))
+        assertEquals(mb19, TelegramBotClient.maxChunkBytes(""))
+        assertEquals(mb19, TelegramBotClient.maxChunkBytes("https://api.telegram.org"))
+        assertEquals(mb19, TelegramBotClient.clampChunkBytes(mb45, null))
+
+        val customUrl = "https://tg-bot-api.myserver.local"
+        assertTrue(TelegramBotClient.isCustomEndpoint(customUrl))
+        assertTrue(TelegramBotClient.maxChunkBytes(customUrl) > mb19)
+        assertEquals(mb45, TelegramBotClient.clampChunkBytes(mb45, customUrl))
+        assertNotEquals(mb19, TelegramBotClient.maxChunkBytes(customUrl))
+    }
+
+    @Test
+    fun mockWebServer_sendDocumentWithRetry_honors429RetryAfter() = runBlocking {
+        val delays = mutableListOf<Long>()
+        val client = TelegramBotClient(
+            defaultBaseUrl = server.url("/").toString().trimEnd('/'),
+            client = OkHttpClient.Builder()
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
+                .build(),
+            delayFn = { ms -> delays += ms }
+        )
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(429)
+                .setBody("""{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 2","parameters":{"retry_after":2}}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"ok":true,"result":{"message_id":77,"document":{"file_id":"BQAC_OK_77"}}}""")
+        )
+
+        val chunkFile = File(tempDir, "part_000.bin").apply { writeText("hello telegram") }
+        val failedCallbacks = mutableListOf<Triple<Int, String, Long>>()
+
+        val res = client.sendDocumentWithRetry(
+            botToken = "123:ABC",
+            chatId = "-1001234",
+            file = chunkFile,
+            uploadFileName = "part_000.bin",
+            onAttemptFailed = { attempt, error, waitSec ->
+                failedCallbacks += Triple(attempt, error, waitSec)
+            }
+        )
+
+        assertTrue(res.ok)
+        assertEquals("BQAC_OK_77", res.fileId)
+        assertEquals(77L, res.messageId)
+        assertEquals(2, server.requestCount)
+        assertEquals(listOf(2000L), delays)
+        assertEquals(1, failedCallbacks.size)
+        assertEquals(2L, failedCallbacks[0].third)
+    }
+
+    @Test
+    fun mockWebServer_pinChatMessage_and_fetchPinnedIndexDocument() = runBlocking {
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        val client = TelegramBotClient(
+            defaultBaseUrl = baseUrl,
+            client = OkHttpClient.Builder()
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
+                .build()
+        )
+
+        // 1. pinChatMessage
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true,"result":true}"""))
+        val pinned = client.pinChatMessage("123:ABC", "-100555", 99L)
+        assertTrue(pinned)
+        val pinReq = server.takeRequest()
+        assertTrue(pinReq.path!!.contains("/bot123:ABC/pinChatMessage"))
+        val pinBody = pinReq.body.readUtf8()
+        assertTrue(pinBody.contains("chat_id=-100555"))
+        assertTrue(pinBody.contains("message_id=99"))
+
+        // 2. fetchPinnedIndexDocument (getChat -> getFile -> download file)
+        val expectedIndexJson = """{"schema":"telefy_encrypted_index_v1","iv":"abc","payload":"xyz"}"""
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"ok":true,"result":{"id":-100555,"pinned_message":{"message_id":99,"document":{"file_id":"IDX_99","file_name":"telefy_index.json"}}}}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"ok":true,"result":{"file_id":"IDX_99","file_path":"documents/telefy_index.json"}}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(expectedIndexJson)
+        )
+
+        val fetched = client.fetchPinnedIndexDocument(
+            botToken = "123:ABC",
+            chatId = "-100555",
+            tempDir = tempDir
+        )
+        assertTrue(fetched.ok)
+        assertEquals("IDX_99", fetched.fileId)
+        assertEquals(99L, fetched.messageId)
+        assertEquals(expectedIndexJson, fetched.contentText)
+    }
+}

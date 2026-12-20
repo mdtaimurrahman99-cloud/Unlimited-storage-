@@ -1,7 +1,11 @@
 package com.example.data.telegram
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -11,6 +15,7 @@ import okio.BufferedSink
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
@@ -25,6 +30,17 @@ data class TelegramUploadResult(
     val ok: Boolean,
     val fileId: String? = null,
     val messageId: Long? = null,
+    val error: String? = null,
+    val retryAfterSeconds: Long? = null,
+    val httpCode: Int = 0
+)
+
+data class TelegramPinnedDocumentResult(
+    val ok: Boolean,
+    val fileId: String? = null,
+    val fileName: String? = null,
+    val messageId: Long? = null,
+    val contentText: String? = null,
     val error: String? = null
 )
 
@@ -50,70 +66,147 @@ data class TelegramSyncFetchResult(
     val error: String? = null
 )
 
-class TelegramBotClient {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .writeTimeout(180, TimeUnit.SECONDS)
-        .build()
+class TelegramBotClient(
+    private val defaultBaseUrl: String = STANDARD_BASE_URL,
+    private val client: OkHttpClient = defaultOkHttpClient(),
+    private val delayFn: suspend (Long) -> Unit = { delay(it) }
+) {
+    companion object {
+        const val STANDARD_BASE_URL = "https://api.telegram.org"
 
-    suspend fun testConnection(botToken: String, chatId: String): TelegramConnectionResult =
-        withContext(Dispatchers.IO) {
-            if (botToken.isBlank() || chatId.isBlank()) {
-                return@withContext TelegramConnectionResult(
-                    ok = false,
-                    message = "Bot Token and Chat/Channel ID are required."
-                )
-            }
-            try {
-                val meReq = Request.Builder()
-                    .url("https://api.telegram.org/bot${botToken.trim()}/getMe")
-                    .get()
-                    .build()
-                val meBody = client.newCall(meReq).execute().use { resp ->
-                    resp.body?.string().orEmpty()
-                }
-                val meJson = JSONObject(meBody)
-                if (!meJson.optBoolean("ok", false)) {
-                    val desc = meJson.optString("description", "Invalid bot token")
-                    return@withContext TelegramConnectionResult(false, message = "Bot check failed: $desc")
-                }
-                val botUsername = meJson.getJSONObject("result").optString("username", "unknown_bot")
+        /** Standard Bot API download limit is 20 MB; cap chunks at 19 MB for reliable restore. */
+        const val STANDARD_MAX_CHUNK_BYTES = 19L * 1024L * 1024L
 
-                val chatReq = Request.Builder()
-                    .url("https://api.telegram.org/bot${botToken.trim()}/getChat?chat_id=${chatId.trim()}")
-                    .get()
-                    .build()
-                val chatBody = client.newCall(chatReq).execute().use { resp ->
-                    resp.body?.string().orEmpty()
-                }
-                val chatJson = JSONObject(chatBody)
-                if (!chatJson.optBoolean("ok", false)) {
-                    val desc = chatJson.optString("description", "Chat unreachable")
-                    return@withContext TelegramConnectionResult(
-                        ok = false,
-                        botUsername = "@$botUsername",
-                        message = "Bot @$botUsername OK, but chat failed: $desc"
-                    )
-                }
-                val chatObj = chatJson.getJSONObject("result")
-                val chatTitle = chatObj.optString("title")
-                    .ifBlank { chatObj.optString("username") }
-                    .ifBlank { chatId }
+        /** Custom self-hosted Bot API servers support much larger files (up to 2 GB). */
+        const val CUSTOM_MAX_CHUNK_BYTES = 200L * 1024L * 1024L
 
-                TelegramConnectionResult(
-                    ok = true,
-                    botUsername = "@$botUsername",
-                    chatTitle = chatTitle,
-                    message = "Connected to @$botUsername -> $chatTitle"
+        fun isCustomEndpoint(customBaseUrl: String?): Boolean {
+            val cleaned = customBaseUrl?.trim().orEmpty().trimEnd('/')
+            return cleaned.isNotEmpty() && !cleaned.equals(STANDARD_BASE_URL, ignoreCase = true)
+        }
+
+        fun maxChunkBytes(customBaseUrl: String?): Long =
+            if (isCustomEndpoint(customBaseUrl)) CUSTOM_MAX_CHUNK_BYTES else STANDARD_MAX_CHUNK_BYTES
+
+        fun clampChunkBytes(requestedBytes: Long, customBaseUrl: String?): Long {
+            val max = maxChunkBytes(customBaseUrl)
+            return requestedBytes.coerceIn(1L * 1024L * 1024L, max)
+        }
+
+        fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(180, TimeUnit.SECONDS)
+            .build()
+
+        /**
+         * Generates a small JPEG thumbnail (max dimension 320px) for fast gallery restore previews.
+         * Leaves the original file completely untouched.
+         */
+        fun generateThumbnailFile(sourceFile: File, destFile: File, maxDimensionPx: Int = 320): File? {
+            return try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(sourceFile.absolutePath, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+                var sample = 1
+                while (bounds.outWidth / sample > maxDimensionPx * 2 || bounds.outHeight / sample > maxDimensionPx * 2) {
+                    sample *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val decoded = BitmapFactory.decodeFile(sourceFile.absolutePath, decodeOpts) ?: return null
+
+                val scale = minOf(
+                    1f,
+                    maxDimensionPx.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
                 )
-            } catch (e: Exception) {
-                TelegramConnectionResult(
-                    ok = false,
-                    message = "Network error: ${e.localizedMessage ?: "Unable to reach api.telegram.org"}"
-                )
+                val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                val scaled = if (scale < 1f) {
+                    Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                        if (it != decoded) decoded.recycle()
+                    }
+                } else decoded
+
+                destFile.parentFile?.mkdirs()
+                FileOutputStream(destFile).use { out ->
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 76, out)
+                }
+                scaled.recycle()
+                destFile.takeIf { it.exists() && it.length() > 0L }
+            } catch (_: Exception) {
+                null
             }
         }
+    }
+
+    private fun resolveBaseUrl(baseUrlOverride: String?): String {
+        val raw = baseUrlOverride?.trim().orEmpty().ifBlank { defaultBaseUrl }
+        return raw.trimEnd('/')
+    }
+
+    suspend fun testConnection(
+        botToken: String,
+        chatId: String,
+        baseUrl: String? = null
+    ): TelegramConnectionResult = withContext(Dispatchers.IO) {
+        if (botToken.isBlank() || chatId.isBlank()) {
+            return@withContext TelegramConnectionResult(
+                ok = false,
+                message = "Bot Token and Chat/Channel ID are required."
+            )
+        }
+        val root = resolveBaseUrl(baseUrl)
+        try {
+            val meReq = Request.Builder()
+                .url("$root/bot${botToken.trim()}/getMe")
+                .get()
+                .build()
+            val meBody = client.newCall(meReq).execute().use { resp ->
+                resp.body?.string().orEmpty()
+            }
+            val meJson = JSONObject(meBody)
+            if (!meJson.optBoolean("ok", false)) {
+                val desc = meJson.optString("description", "Invalid bot token")
+                return@withContext TelegramConnectionResult(false, message = "Bot check failed: $desc")
+            }
+            val botUsername = meJson.getJSONObject("result").optString("username", "unknown_bot")
+
+            val encodedChat = URLEncoder.encode(chatId.trim(), "UTF-8")
+            val chatReq = Request.Builder()
+                .url("$root/bot${botToken.trim()}/getChat?chat_id=$encodedChat")
+                .get()
+                .build()
+            val chatBody = client.newCall(chatReq).execute().use { resp ->
+                resp.body?.string().orEmpty()
+            }
+            val chatJson = JSONObject(chatBody)
+            if (!chatJson.optBoolean("ok", false)) {
+                val desc = chatJson.optString("description", "Chat unreachable")
+                return@withContext TelegramConnectionResult(
+                    ok = false,
+                    botUsername = "@$botUsername",
+                    message = "Bot @$botUsername OK, but chat failed: $desc"
+                )
+            }
+            val chatObj = chatJson.getJSONObject("result")
+            val chatTitle = chatObj.optString("title")
+                .ifBlank { chatObj.optString("username") }
+                .ifBlank { chatId }
+
+            TelegramConnectionResult(
+                ok = true,
+                botUsername = "@$botUsername",
+                chatTitle = chatTitle,
+                message = "Connected to @$botUsername -> $chatTitle"
+            )
+        } catch (e: Exception) {
+            TelegramConnectionResult(
+                ok = false,
+                message = "Network error: ${e.localizedMessage ?: "Unable to reach $root"}"
+            )
+        }
+    }
 
     suspend fun sendDocument(
         botToken: String,
@@ -121,8 +214,10 @@ class TelegramBotClient {
         file: File,
         uploadFileName: String,
         caption: String? = null,
+        baseUrl: String? = null,
         onProgress: (written: Long, total: Long) -> Unit = { _, _ -> }
     ): TelegramUploadResult = withContext(Dispatchers.IO) {
+        val root = resolveBaseUrl(baseUrl)
         try {
             val fileBody = ProgressFileRequestBody(file, onProgress)
             val multipartBuilder = MultipartBody.Builder()
@@ -134,20 +229,35 @@ class TelegramBotClient {
             }
 
             val req = Request.Builder()
-                .url("https://api.telegram.org/bot${botToken.trim()}/sendDocument")
+                .url("$root/bot${botToken.trim()}/sendDocument")
                 .post(multipartBuilder.build())
                 .build()
 
             client.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
+                val httpCode = resp.code
                 if (raw.isBlank()) {
-                    return@withContext TelegramUploadResult(false, error = "HTTP ${resp.code}")
+                    val headerRetry = resp.header("Retry-After")?.toLongOrNull()
+                    return@withContext TelegramUploadResult(
+                        ok = false,
+                        error = "HTTP $httpCode",
+                        retryAfterSeconds = headerRetry,
+                        httpCode = httpCode
+                    )
                 }
                 val json = JSONObject(raw)
                 if (!json.optBoolean("ok", false)) {
+                    val paramRetry = json.optJSONObject("parameters")?.optLong("retry_after", -1L)
+                        ?.takeIf { it > 0L }
+                    val headerRetry = resp.header("Retry-After")?.toLongOrNull()?.takeIf { it > 0L }
+                    val desc = json.optString("description", "Telegram upload rejected")
+                    val regexRetry = Regex("retry after (\\d+)", RegexOption.IGNORE_CASE)
+                        .find(desc)?.groupValues?.getOrNull(1)?.toLongOrNull()
                     return@withContext TelegramUploadResult(
                         ok = false,
-                        error = json.optString("description", "Telegram upload rejected")
+                        error = desc,
+                        retryAfterSeconds = paramRetry ?: headerRetry ?: regexRetry,
+                        httpCode = httpCode
                     )
                 }
                 val result = json.getJSONObject("result")
@@ -162,7 +272,8 @@ class TelegramBotClient {
                     ok = !docId.isNullOrBlank(),
                     fileId = docId,
                     messageId = messageId,
-                    error = if (docId.isNullOrBlank()) "Missing file_id in Telegram response" else null
+                    error = if (docId.isNullOrBlank()) "Missing file_id in Telegram response" else null,
+                    httpCode = httpCode
                 )
             }
         } catch (e: Exception) {
@@ -173,15 +284,160 @@ class TelegramBotClient {
         }
     }
 
+    /**
+     * Uploads a document with automatic HTTP 429 / retry_after honoring and per-attempt callbacks
+     * so callers (Repository / Worker) can persist retryCount & lastError in Room.
+     */
+    suspend fun sendDocumentWithRetry(
+        botToken: String,
+        chatId: String,
+        file: File,
+        uploadFileName: String,
+        caption: String? = null,
+        baseUrl: String? = null,
+        maxAttempts: Int = 4,
+        onAttemptFailed: suspend (attempt: Int, error: String, waitSeconds: Long) -> Unit = { _, _, _ -> },
+        onProgress: (written: Long, total: Long) -> Unit = { _, _ -> }
+    ): TelegramUploadResult {
+        var lastResult = TelegramUploadResult(false, error = "Upload not started")
+        repeat(maxAttempts) { idx ->
+            val attempt = idx + 1
+            val res = sendDocument(
+                botToken = botToken,
+                chatId = chatId,
+                file = file,
+                uploadFileName = uploadFileName,
+                caption = caption,
+                baseUrl = baseUrl,
+                onProgress = onProgress
+            )
+            lastResult = res
+            if (res.ok && !res.fileId.isNullOrBlank()) return res
+
+            if (attempt < maxAttempts) {
+                val waitSec = when {
+                    res.httpCode == 429 || res.retryAfterSeconds != null ->
+                        (res.retryAfterSeconds ?: 5L).coerceAtLeast(1L)
+                    else -> (attempt * 2L).coerceAtMost(30L)
+                }
+                onAttemptFailed(attempt, res.error ?: "HTTP ${res.httpCode}", waitSec)
+                delayFn(waitSec * 1000L)
+            } else {
+                onAttemptFailed(attempt, res.error ?: "HTTP ${res.httpCode}", 0L)
+            }
+        }
+        return lastResult
+    }
+
+    suspend fun pinChatMessage(
+        botToken: String,
+        chatId: String,
+        messageId: Long,
+        baseUrl: String? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        val root = resolveBaseUrl(baseUrl)
+        try {
+            val form = FormBody.Builder()
+                .add("chat_id", chatId.trim())
+                .add("message_id", messageId.toString())
+                .add("disable_notification", "true")
+                .build()
+            val req = Request.Builder()
+                .url("$root/bot${botToken.trim()}/pinChatMessage")
+                .post(form)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (raw.isBlank()) return@withContext false
+                JSONObject(raw).optBoolean("ok", false)
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Reads `getChat` -> `pinned_message.document` and downloads its raw text content
+     * (used on fresh installs to restore the daily encrypted Room index).
+     */
+    suspend fun fetchPinnedIndexDocument(
+        botToken: String,
+        chatId: String,
+        tempDir: File,
+        baseUrl: String? = null
+    ): TelegramPinnedDocumentResult = withContext(Dispatchers.IO) {
+        val root = resolveBaseUrl(baseUrl)
+        try {
+            val encodedChat = URLEncoder.encode(chatId.trim(), "UTF-8")
+            val chatReq = Request.Builder()
+                .url("$root/bot${botToken.trim()}/getChat?chat_id=$encodedChat")
+                .get()
+                .build()
+            val chatBody = client.newCall(chatReq).execute().use { it.body?.string().orEmpty() }
+            val chatJson = JSONObject(chatBody)
+            if (!chatJson.optBoolean("ok", false)) {
+                return@withContext TelegramPinnedDocumentResult(
+                    ok = false,
+                    error = chatJson.optString("description", "Unable to read channel info")
+                )
+            }
+            val pinned = chatJson.getJSONObject("result").optJSONObject("pinned_message")
+                ?: return@withContext TelegramPinnedDocumentResult(
+                    ok = false,
+                    error = "No pinned index backup found in Telegram channel."
+                )
+            val doc = pinned.optJSONObject("document")
+                ?: return@withContext TelegramPinnedDocumentResult(
+                    ok = false,
+                    error = "Pinned message does not contain an index document."
+                )
+            val fileId = doc.optString("file_id")
+            if (fileId.isBlank()) {
+                return@withContext TelegramPinnedDocumentResult(
+                    ok = false,
+                    error = "Pinned index document is missing file_id."
+                )
+            }
+            val fileName = doc.optString("file_name", "pinned_index.json")
+            val msgId = pinned.optLong("message_id", -1L).takeIf { it > 0L }
+
+            val dest = File(tempDir, "pinned_restore_${System.currentTimeMillis()}.json")
+            val ok = downloadFile(botToken, fileId, dest, baseUrl = baseUrl)
+            if (!ok || !dest.exists() || dest.length() == 0L) {
+                dest.delete()
+                return@withContext TelegramPinnedDocumentResult(
+                    ok = false,
+                    error = "Failed to download pinned index file from Telegram."
+                )
+            }
+            val text = dest.readText(Charsets.UTF_8)
+            dest.delete()
+            TelegramPinnedDocumentResult(
+                ok = true,
+                fileId = fileId,
+                fileName = fileName,
+                messageId = msgId,
+                contentText = text
+            )
+        } catch (e: Exception) {
+            TelegramPinnedDocumentResult(
+                ok = false,
+                error = e.localizedMessage ?: "Failed to fetch pinned index"
+            )
+        }
+    }
+
     suspend fun downloadFile(
         botToken: String,
         telegramFileId: String,
         destination: File,
+        baseUrl: String? = null,
         onProgress: (read: Long, total: Long) -> Unit = { _, _ -> }
     ): Boolean = withContext(Dispatchers.IO) {
+        val root = resolveBaseUrl(baseUrl)
         try {
             val infoReq = Request.Builder()
-                .url("https://api.telegram.org/bot${botToken.trim()}/getFile?file_id=$telegramFileId")
+                .url("$root/bot${botToken.trim()}/getFile?file_id=${URLEncoder.encode(telegramFileId, "UTF-8")}")
                 .get()
                 .build()
             val infoBody = client.newCall(infoReq).execute().use { it.body?.string().orEmpty() }
@@ -192,7 +448,7 @@ class TelegramBotClient {
             if (filePath.isBlank()) return@withContext false
 
             val dlReq = Request.Builder()
-                .url("https://api.telegram.org/file/bot${botToken.trim()}/$filePath")
+                .url("$root/file/bot${botToken.trim()}/$filePath")
                 .get()
                 .build()
             client.newCall(dlReq).execute().use { resp ->
@@ -223,10 +479,12 @@ class TelegramBotClient {
     suspend fun fetchChannelMediaPosts(
         botToken: String,
         targetChatId: String,
-        offset: Long = 0L
+        offset: Long = 0L,
+        baseUrl: String? = null
     ): TelegramSyncFetchResult = withContext(Dispatchers.IO) {
         val cleanToken = botToken.trim()
         val cleanTarget = targetChatId.trim()
+        val root = resolveBaseUrl(baseUrl)
         if (cleanToken.isBlank() || cleanTarget.isBlank()) {
             return@withContext TelegramSyncFetchResult(
                 ok = false,
@@ -235,7 +493,6 @@ class TelegramBotClient {
         }
 
         try {
-            // Resolve canonical numeric ID and username for accurate matching
             val encodedChat = URLEncoder.encode(cleanTarget, "UTF-8")
             var resolvedChatId: Long? = cleanTarget.toLongOrNull()
             var resolvedUsername: String? = if (cleanTarget.startsWith("@")) {
@@ -244,7 +501,7 @@ class TelegramBotClient {
             var resolvedTitle: String? = null
 
             val chatReq = Request.Builder()
-                .url("https://api.telegram.org/bot$cleanToken/getChat?chat_id=$encodedChat")
+                .url("$root/bot$cleanToken/getChat?chat_id=$encodedChat")
                 .get()
                 .build()
             client.newCall(chatReq).execute().use { resp ->
@@ -268,7 +525,7 @@ class TelegramBotClient {
                 "UTF-8"
             )
             val offsetParam = if (offset > 0L) "&offset=$offset" else ""
-            val updatesUrl = "https://api.telegram.org/bot$cleanToken/getUpdates?limit=100&timeout=0&allowed_updates=$allowedUpdates$offsetParam"
+            val updatesUrl = "$root/bot$cleanToken/getUpdates?limit=100&timeout=0&allowed_updates=$allowedUpdates$offsetParam"
 
             val updatesReq = Request.Builder()
                 .url(updatesUrl)
@@ -281,15 +538,15 @@ class TelegramBotClient {
                 return@withContext TelegramSyncFetchResult(ok = false, error = "Empty response from Telegram")
             }
 
-            val root = JSONObject(rawBody)
-            if (!root.optBoolean("ok", false)) {
+            val rootJson = JSONObject(rawBody)
+            if (!rootJson.optBoolean("ok", false)) {
                 return@withContext TelegramSyncFetchResult(
                     ok = false,
-                    error = root.optString("description", "Failed to read Telegram updates")
+                    error = rootJson.optString("description", "Failed to read Telegram updates")
                 )
             }
 
-            val results = root.optJSONArray("result")
+            val results = rootJson.optJSONArray("result")
             if (results == null || results.length() == 0) {
                 return@withContext TelegramSyncFetchResult(
                     ok = true,
