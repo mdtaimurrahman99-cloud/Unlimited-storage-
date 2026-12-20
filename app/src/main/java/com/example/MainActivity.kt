@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.FolderCopy
 import androidx.compose.material.icons.rounded.History
@@ -531,26 +532,22 @@ private fun GooglePhotosTopBar(
                 onClick = onOpenConnection,
                 modifier = Modifier.testTag("header_profile_button")
             ) {
-                val isTgConnected = state.settings.telegramSessionConnected || state.settings.isTelegramConfigured
+                val isTgConnected = state.settings.isTelegramConfigured
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
+                        .size(32.dp)
                         .clip(CircleShape)
                         .background(
-                            if (isTgConnected) PhotosGreen.copy(alpha = 0.22f)
-                            else MaterialTheme.colorScheme.primaryContainer
+                            if (isTgConnected) PhotosGreen.copy(alpha = 0.2f)
+                            else MaterialTheme.colorScheme.surfaceContainerHigh
                         ),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = if (state.settings.telegramAccountName.isNotBlank()) {
-                            state.settings.telegramAccountName.first().uppercase()
-                        } else {
-                            "T"
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isTgConnected) PhotosGreen else MaterialTheme.colorScheme.onPrimaryContainer
+                    Icon(
+                        imageVector = if (isTgConnected) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+                        contentDescription = if (isTgConnected) "Telegram Connected" else "Telegram Not Connected",
+                        tint = if (isTgConnected) PhotosGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }

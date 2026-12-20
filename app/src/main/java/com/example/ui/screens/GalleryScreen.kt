@@ -80,6 +80,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.ui.components.MoveToFolderDialog
 import com.example.ui.theme.PhotosGreen
 import com.example.ui.theme.PhotosYellow
@@ -352,7 +353,11 @@ fun GalleryScreen(
                             }
                         } else {
                             filteredTimeline.forEach { (dateLabel, itemsInGroup) ->
-                                item(span = { GridItemSpan(effectiveColumns) }) {
+                                item(
+                                    key = "header_$dateLabel",
+                                    span = { GridItemSpan(effectiveColumns) },
+                                    contentType = "date_header"
+                                ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -374,10 +379,14 @@ fun GalleryScreen(
                                     }
                                 }
 
-                                items(itemsInGroup, key = { "gallery_${it.entity.id}" }) { mediaItem ->
-                                    val thumbFile = remember(mediaItem.entity.id) {
+                                items(
+                                    items = itemsInGroup,
+                                    key = { "gallery_${it.entity.id}" },
+                                    contentType = { "media_tile" }
+                                ) { mediaItem ->
+                                    val thumbFile = remember(mediaItem.entity.id, mediaItem.entity.updatedAt) {
                                         if (mediaItem.category == FileCategory.IMAGE && !mediaItem.entity.isSplit) {
-                                            File(chunksBaseDir, "${mediaItem.entity.id}/part_000.bin").takeIf { it.exists() }
+                                            File(chunksBaseDir, "${mediaItem.entity.id}/part_000.bin").takeIf { it.exists() && it.length() > 0L }
                                         } else null
                                     }
                                     val isSelected = mediaItem.entity.id in state.selectedGalleryIds
@@ -570,8 +579,15 @@ private fun GooglePhotosGridTile(
                 .clip(if (isSelected) RoundedCornerShape(10.dp) else RoundedCornerShape(0.dp))
         ) {
             if (thumbFile != null) {
+                val context = LocalContext.current
+                val imageReq = remember(thumbFile.absolutePath, thumbFile.length()) {
+                    ImageRequest.Builder(context)
+                        .data(thumbFile)
+                        .crossfade(160)
+                        .build()
+                }
                 AsyncImage(
-                    model = thumbFile,
+                    model = imageReq,
                     contentDescription = item.displayName,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

@@ -199,6 +199,155 @@ class TelefyRepository(
             }
             prefs.setSamplePhotosSeededV2(true)
         }
+
+        // Self-heal any starter or stale local chunk paths from older installs/updates
+        healMissingLocalFiles()
+    }
+
+    private suspend fun healMissingLocalFiles() = withContext(Dispatchers.IO) {
+        val starterResMap = mapOf(
+            "Golden_Coast_Sunset.jpg" to R.drawable.img_memory_sunset,
+            "Alpine_Lake_Sunrise.jpg" to R.drawable.img_memory_nature,
+            "Rooftop_Twilight_Cafe.jpg" to R.drawable.img_memory_city
+        )
+        val allFiles = dao.getAllFilesOnce()
+        for (file in allFiles) {
+            val chunks = dao.getChunksForFile(file.id).sortedBy { it.chunkIndex }
+            if (chunks.isEmpty()) {
+                val resId = starterResMap[file.name]
+                val diskPart = File(chunksRootDir, "${file.id}/part_000.bin")
+                if (!diskPart.exists() && resId != null) {
+                    val bytes = readDrawableBytes(resId)
+                    if (bytes != null) {
+                        diskPart.parentFile?.mkdirs()
+                        diskPart.writeBytes(bytes)
+                    }
+                }
+                if (diskPart.exists() && diskPart.length() > 0L) {
+                    dao.upsertChunks(
+                        listOf(
+                            ChunkEntity(
+                                id = UUID.randomUUID().toString(),
+                                fileId = file.id,
+                                chunkIndex = 0,
+                                sizeBytes = diskPart.length(),
+                                localPath = diskPart.absolutePath,
+                                telegramFileId = file.telegramFileId,
+                                telegramMessageId = file.telegramMessageId,
+                                sha256 = computeFileSha256(diskPart),
+                                isEncrypted = file.isEncrypted
+                            )
+                        )
+                    )
+                }
+                continue
+            }
+
+            val repaired = mutableListOf<ChunkEntity>()
+            var changed = false
+            for (chunk in chunks) {
+                val current = chunk.localPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                if (current != null) {
+                    repaired += chunk
+                    continue
+                }
+                val fallback = findLocalChunkOnDisk(file.id, chunk.chunkIndex)
+                if (fallback != null) {
+                    repaired += chunk.copy(localPath = fallback.absolutePath)
+                    changed = true
+                } else if (chunks.size == 1 && starterResMap.containsKey(file.name)) {
+                    val resId = starterResMap[file.name]!!
+                    val bytes = readDrawableBytes(resId)
+                    if (bytes != null) {
+                        val dest = File(chunksRootDir, "${file.id}/part_000.bin").apply { parentFile?.mkdirs() }
+                        dest.writeBytes(bytes)
+                        repaired += chunk.copy(
+                            localPath = dest.absolutePath,
+                            sizeBytes = dest.length(),
+                            sha256 = computeFileSha256(dest)
+                        )
+                        changed = true
+                    } else {
+                        repaired += chunk
+                    }
+                } else {
+                    repaired += chunk
+                }
+            }
+            if (changed) dao.upsertChunks(repaired)
+        }
+    }
+
+    private fun findLocalChunkOnDisk(fileId: String, chunkIndex: Int): File? {
+        val dir = File(chunksRootDir, fileId)
+        val bin = File(dir, "part_%03d.bin".format(chunkIndex))
+        if (bin.exists() && bin.length() > 0L) return bin
+        val enc = File(dir, "part_%03d.enc".format(chunkIndex))
+        if (enc.exists() && enc.length() > 0L) return enc
+        if (dir.exists() && dir.isDirectory) {
+            val prefix = "part_%03d".format(chunkIndex)
+            return dir.listFiles()?.firstOrNull {
+                it.isFile && it.length() > 0L && (it.name.startsWith(prefix) || (chunkIndex == 0 && !it.name.endsWith(".tmp")))
+            }
+        }
+        return null
+    }
+
+    private fun moveFileSafely(src: File, dest: File): Boolean {
+        dest.parentFile?.mkdirs()
+        if (dest.exists()) dest.delete()
+        if (src.renameTo(dest)) return true
+        return try {
+            src.copyTo(dest, overwrite = true)
+            src.delete()
+            dest.exists() && dest.length() > 0L
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private suspend fun resolveOrRecoverChunkFile(
+        file: FileEntity,
+        chunk: ChunkEntity,
+        settings: UserSettings
+    ): File? {
+        chunk.localPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }?.let { return it }
+
+        findLocalChunkOnDisk(file.id, chunk.chunkIndex)?.let { found ->
+            dao.upsertChunks(listOf(chunk.copy(localPath = found.absolutePath)))
+            return found
+        }
+
+        // Recover starter sample images from bundled drawables if missing
+        val starterRes = when (file.name) {
+            "Golden_Coast_Sunset.jpg" -> R.drawable.img_memory_sunset
+            "Alpine_Lake_Sunrise.jpg" -> R.drawable.img_memory_nature
+            "Rooftop_Twilight_Cafe.jpg" -> R.drawable.img_memory_city
+            else -> null
+        }
+        if (starterRes != null && chunk.chunkIndex == 0) {
+            val bytes = readDrawableBytes(starterRes)
+            if (bytes != null) {
+                val dest = File(chunksRootDir, "${file.id}/part_000.bin").apply { parentFile?.mkdirs() }
+                dest.writeBytes(bytes)
+                dao.upsertChunks(listOf(chunk.copy(localPath = dest.absolutePath, sizeBytes = dest.length())))
+                return dest
+            }
+        }
+
+        // Recover from Telegram Cloud when file_id and credentials exist
+        val tgId = chunk.telegramFileId ?: if (file.chunkCount <= 1) file.telegramFileId else null
+        if (!tgId.isNullOrBlank() && settings.isTelegramConfigured) {
+            val restoredDir = File(chunksRootDir, file.id).apply { mkdirs() }
+            val ext = if (chunk.isEncrypted) "enc" else "bin"
+            val restoredFile = File(restoredDir, "part_%03d.$ext".format(chunk.chunkIndex))
+            val ok = telegramClient.downloadFile(settings.telegramBotToken, tgId, restoredFile)
+            if (ok && restoredFile.exists() && restoredFile.length() > 0L) {
+                dao.upsertChunks(listOf(chunk.copy(localPath = restoredFile.absolutePath)))
+                return restoredFile
+            }
+        }
+        return null
     }
 
     private fun readDrawableBytes(resId: Int): ByteArray? {
@@ -308,8 +457,11 @@ class TelefyRepository(
         val settings = prefs.settingsFlow.first()
         val requestedChunkMb = chunkSizeMbOverride ?: settings.chunkSizeMb
         val rawChunkBytes = requestedChunkMb.toLong().coerceAtLeast(1L) * 1024L * 1024L
+        // Keep Telegram Bot uploads safely under Telegram's 50 MB Bot API sendDocument limit
+        val maxSafeTgBytes = 45L * 1024L * 1024L
+        val boundedChunkBytes = if (settings.isTelegramConfigured) minOf(rawChunkBytes, maxSafeTgBytes) else rawChunkBytes
         // Keep encrypted chunks bounded to 8 MB in memory for mobile stability during AES-GCM sealing
-        val effectiveChunkBytes = if (isVault) minOf(rawChunkBytes, 8L * 1024L * 1024L) else rawChunkBytes
+        val effectiveChunkBytes = if (isVault) minOf(boundedChunkBytes, 8L * 1024L * 1024L) else boundedChunkBytes
 
         for (uri in uris) {
             val (name, reportedSize, mimeType) = Formatters.queryUriMeta(context, uri)
@@ -318,7 +470,7 @@ class TelefyRepository(
                 isVault && settings.isTelegramConfigured -> "AES-256 + Telegram"
                 isVault -> "AES-256 Vault"
                 settings.isTelegramConfigured -> "Telegram Cloud"
-                else -> "Local Fallback"
+                else -> "Local Storage"
             }
             val initialTotal = if (reportedSize > 0) reportedSize else 1L
             val estChunks = if (reportedSize > 0) ((reportedSize + effectiveChunkBytes - 1) / effectiveChunkBytes).toInt().coerceAtLeast(1) else 1
@@ -334,68 +486,27 @@ class TelefyRepository(
                     currentChunk = 1,
                     totalChunks = estChunks,
                     modeLabel = modeLabel,
-                    detailMessage = "Slicing into ${Formatters.formatBytes(effectiveChunkBytes)} chunks..."
+                    detailMessage = "Uploading original quality (${Formatters.formatBytes(initialTotal)})..."
                 )
             )
 
             try {
-                val compressedPayload = if (
-                    settings.compressPhotosOnUpload &&
-                    mimeType.startsWith("image/", ignoreCase = true) &&
-                    !mimeType.equals("image/gif", ignoreCase = true) &&
-                    reportedSize in 1L..(32L * 1024L * 1024L)
-                ) {
-                    compressImageFromUri(uri, name, reportedSize)
-                } else {
-                    null
-                }
-
-                if (compressedPayload != null) {
-                    val (compressedBytes, outName, outMime) = compressedPayload
-                    updateTask(taskId) {
-                        it.copy(
-                            fileName = outName,
-                            totalBytes = compressedBytes.size.toLong(),
-                            detailMessage = "Compressed photo (${Formatters.formatBytes(reportedSize)} -> ${Formatters.formatBytes(compressedBytes.size.toLong())})"
-                        )
-                    }
-                    log(
-                        action = "Photo Compressed",
-                        detail = "$name optimized from ${Formatters.formatBytes(reportedSize)} to ${Formatters.formatBytes(compressedBytes.size.toLong())}.",
-                        level = "INFO"
+                // Always upload every image/video/file in its EXACT ORIGINAL size & bytes
+                context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                    processStreamUpload(
+                        taskId = taskId,
+                        inputStream = inputStream,
+                        fileName = name,
+                        mimeType = mimeType,
+                        reportedSize = reportedSize,
+                        targetFolderId = targetFolderId,
+                        effectiveChunkBytes = effectiveChunkBytes,
+                        isVault = isVault,
+                        vaultKey = vaultKey,
+                        settings = settings,
+                        modeLabel = modeLabel
                     )
-                    compressedBytes.inputStream().use { inputStream ->
-                        processStreamUpload(
-                            taskId = taskId,
-                            inputStream = inputStream,
-                            fileName = outName,
-                            mimeType = outMime,
-                            reportedSize = compressedBytes.size.toLong(),
-                            targetFolderId = targetFolderId,
-                            effectiveChunkBytes = effectiveChunkBytes,
-                            isVault = isVault,
-                            vaultKey = vaultKey,
-                            settings = settings,
-                            modeLabel = modeLabel
-                        )
-                    }
-                } else {
-                    context.contentResolver.openInputStream(uri)?.use { inputStream ->
-                        processStreamUpload(
-                            taskId = taskId,
-                            inputStream = inputStream,
-                            fileName = name,
-                            mimeType = mimeType,
-                            reportedSize = reportedSize,
-                            targetFolderId = targetFolderId,
-                            effectiveChunkBytes = effectiveChunkBytes,
-                            isVault = isVault,
-                            vaultKey = vaultKey,
-                            settings = settings,
-                            modeLabel = modeLabel
-                        )
-                    } ?: throw IllegalStateException("Unable to read selected file.")
-                }
+                } ?: throw IllegalStateException("Unable to read selected file.")
             } catch (e: Exception) {
                 val cancelled = cancelledTaskIds.remove(taskId)
                 updateTask(taskId) {
@@ -411,59 +522,6 @@ class TelefyRepository(
                     level = if (cancelled) "WARN" else "ERROR"
                 )
             }
-        }
-    }
-
-    private fun compressImageFromUri(
-        uri: Uri,
-        originalName: String,
-        originalSize: Long
-    ): Triple<ByteArray, String, String>? {
-        return try {
-            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, boundsOpts)
-            }
-            val srcW = boundsOpts.outWidth
-            val srcH = boundsOpts.outHeight
-            if (srcW <= 0 || srcH <= 0) return null
-
-            var sampleSize = 1
-            val maxDim = 2048
-            while ((srcW / sampleSize) > maxDim * 2 || (srcH / sampleSize) > maxDim * 2) {
-                sampleSize *= 2
-            }
-            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            val decoded = context.contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, decodeOpts)
-            } ?: return null
-
-            val scale = minOf(1f, maxDim.toFloat() / maxOf(decoded.width, decoded.height).toFloat())
-            val finalBitmap = if (scale < 0.99f) {
-                Bitmap.createScaledBitmap(
-                    decoded,
-                    (decoded.width * scale).toInt().coerceAtLeast(1),
-                    (decoded.height * scale).toInt().coerceAtLeast(1),
-                    true
-                ).also { if (it != decoded) decoded.recycle() }
-            } else {
-                decoded
-            }
-
-            val outBytes = ByteArrayOutputStream().use { baos ->
-                finalBitmap.compress(Bitmap.CompressFormat.JPEG, 85, baos)
-                finalBitmap.recycle()
-                baos.toByteArray()
-            }
-
-            if (originalSize > 0 && outBytes.size >= originalSize) {
-                null
-            } else {
-                val baseName = originalName.substringBeforeLast('.', originalName)
-                Triple(outBytes, "$baseName.jpg", "image/jpeg")
-            }
-        } catch (_: Exception) {
-            null
         }
     }
 
@@ -610,7 +668,9 @@ class TelefyRepository(
                 ivBase64 = enc.ivBase64
             } else {
                 finalChunkFile = File(fileDir, "part_%03d.bin".format(chunkIndex))
-                rawTempFile.renameTo(finalChunkFile)
+                if (!moveFileSafely(rawTempFile, finalChunkFile)) {
+                    throw IllegalStateException("Failed to save file chunk ${chunkIndex + 1} on device.")
+                }
             }
 
             var tgFileId: String? = null
@@ -626,7 +686,7 @@ class TelefyRepository(
                     )
                 }
                 val uploadName = if (estChunks > 1) "${fileName}.part%03d".format(chunkIndex) else fileName
-                val res = telegramClient.sendDocument(
+                val res = sendDocumentWithRetry(
                     botToken = settings.telegramBotToken,
                     chatId = settings.telegramChatId,
                     file = finalChunkFile,
@@ -798,28 +858,20 @@ class TelefyRepository(
                     throw IllegalStateException("Download cancelled")
                 }
 
-                var chunkFile = chunk.localPath?.let { File(it) }?.takeIf { it.exists() }
-                if (chunkFile == null) {
-                    val tgId = chunk.telegramFileId
-                    if (!tgId.isNullOrBlank() && settings.isTelegramConfigured) {
-                        updateTask(taskId) {
-                            it.copy(
-                                currentChunk = idx + 1,
-                                detailMessage = "Chunk ${idx + 1}/${chunks.size} • Fetching from Telegram..."
-                            )
-                        }
-                        val restoredDir = File(chunksRootDir, file.id).apply { mkdirs() }
-                        val restoredFile = File(restoredDir, "part_%03d.bin".format(chunk.chunkIndex))
-                        val ok = telegramClient.downloadFile(settings.telegramBotToken, tgId, restoredFile)
-                        if (ok && restoredFile.exists()) {
-                            chunkFile = restoredFile
-                            dao.upsertChunks(listOf(chunk.copy(localPath = restoredFile.absolutePath)))
-                        }
-                    }
+                updateTask(taskId) {
+                    it.copy(
+                        currentChunk = idx + 1,
+                        detailMessage = "Preparing chunk ${idx + 1}/${chunks.size}..."
+                    )
                 }
-
-                val activeFile = chunkFile
-                    ?: throw IllegalStateException("Chunk ${idx + 1} missing locally and Telegram credentials unavailable.")
+                val activeFile = resolveOrRecoverChunkFile(file, chunk, settings)
+                    ?: throw IllegalStateException(
+                        if (!chunk.telegramFileId.isNullOrBlank() || !file.telegramFileId.isNullOrBlank()) {
+                            "Chunk ${idx + 1} is not on device. Connect your Telegram Bot Token & Channel ID in Backup tab to load it."
+                        } else {
+                            "This file's local copy is no longer on this device."
+                        }
+                    )
 
                 if (chunk.isEncrypted) {
                     val key = vaultKey ?: throw IllegalStateException("Vault key required to decrypt.")
@@ -1903,13 +1955,81 @@ class TelefyRepository(
                     continue
                 }
 
-                val localFile = chunk.localPath?.let { File(it) }?.takeIf { it.exists() }
-                    ?: File(chunksRootDir, "${file.id}/part_%03d.bin".format(chunk.chunkIndex)).takeIf { it.exists() }
+                val localFile = resolveOrRecoverChunkFile(file, chunk, settings)
 
                 if (localFile == null) {
                     allOk = false
-                    lastError = "Local file chunk missing on device"
+                    lastError = "Local file copy missing on device (re-import this photo)"
                     updatedChunks += chunk
+                    continue
+                }
+
+                // Telegram Bot API enforces a 50 MB max upload per document — safely split if oversized
+                val maxTgUploadBytes = 48L * 1024L * 1024L
+                if (localFile.length() > maxTgUploadBytes) {
+                    val splitSize = 20L * 1024L * 1024L
+                    var partIdx = 0
+                    var splitOk = true
+                    var partUploadedBytes = 0L
+                    val buf = ByteArray(64 * 1024)
+                    val tempDir = File(chunksRootDir, "${file.id}/resplit").apply { mkdirs() }
+                    FileInputStream(localFile).use { input ->
+                        while (true) {
+                            val tempPart = File(tempDir, "p_%03d.bin".format(partIdx))
+                            var written = 0L
+                            var eof = false
+                            FileOutputStream(tempPart).use { out ->
+                                while (written < splitSize) {
+                                    val toRead = minOf(buf.size.toLong(), splitSize - written).toInt()
+                                    val n = input.read(buf, 0, toRead)
+                                    if (n <= 0) {
+                                        eof = true
+                                        break
+                                    }
+                                    out.write(buf, 0, n)
+                                    written += n
+                                }
+                            }
+                            if (written <= 0L) {
+                                tempPart.delete()
+                                break
+                            }
+                            val resPart = sendDocumentWithRetry(
+                                botToken = settings.telegramBotToken,
+                                chatId = settings.telegramChatId,
+                                file = tempPart,
+                                uploadFileName = "${file.name}.part%03d".format(partIdx),
+                                caption = "Telefy Photos Backup • ${file.name} (${partIdx + 1})"
+                            )
+                            tempPart.delete()
+                            if (resPart.ok && !resPart.fileId.isNullOrBlank()) {
+                                if (firstTgId == null) {
+                                    firstTgId = resPart.fileId
+                                    firstMsgId = resPart.messageId
+                                }
+                            } else {
+                                splitOk = false
+                                lastError = resPart.error ?: "Telegram rejected large file part"
+                                break
+                            }
+                            partUploadedBytes += written
+                            partIdx++
+                            updateTask(taskId) {
+                                it.copy(
+                                    processedBytes = (uploadedBytes + partUploadedBytes).coerceAtMost(totalBytes),
+                                    detailMessage = "Uploading part $partIdx..."
+                                )
+                            }
+                            if (eof) break
+                        }
+                    }
+                    tempDir.deleteRecursively()
+                    if (!splitOk) allOk = false
+                    updatedChunks += chunk.copy(
+                        telegramFileId = firstTgId ?: chunk.telegramFileId,
+                        telegramMessageId = firstMsgId ?: chunk.telegramMessageId
+                    )
+                    uploadedBytes += localFile.length()
                     continue
                 }
 

@@ -38,7 +38,6 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.LockClock
-import androidx.compose.material.icons.rounded.PhotoSizeSelectLarge
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Splitscreen
@@ -76,7 +75,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.backup.FolderWatcher
 import com.example.ui.components.GlassSurfaceCard
-import com.example.ui.components.TelegramAuthCard
 import com.example.ui.theme.CoralError
 import com.example.ui.theme.EmeraldTertiary
 import com.example.ui.theme.PhotosBlue
@@ -100,7 +98,8 @@ fun SettingsScreen(
     var botToken by remember { mutableStateOf(state.settings.telegramBotToken) }
     var chatId by remember { mutableStateOf(state.settings.telegramChatId) }
     var showToken by remember { mutableStateOf(false) }
-    var showGuide by remember { mutableStateOf(false) }
+    var showGuide by remember { mutableStateOf(!state.settings.isTelegramConfigured) }
+    var showAdvanced by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.settings.telegramBotToken, state.settings.telegramChatId) {
         if (botToken.isEmpty() && state.settings.telegramBotToken.isNotEmpty()) {
@@ -114,16 +113,15 @@ fun SettingsScreen(
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
+        item(key = "header") {
             Text("Backup & Storage", style = MaterialTheme.typography.headlineSmall)
         }
 
-        // Google Photos–style Storage Usage Breakdown Meter
-        item {
+        // 1. Storage Usage Breakdown Meter
+        item(key = "storage_meter") {
             val isTelegramApi = state.settings.isTelegramConfigured
-            val isPhoneConnected = state.settings.telegramSessionConnected
             val totalUsed = state.totalDriveBytes.coerceAtLeast(1L)
             val photosFrac = (state.photosBytes.toFloat() / totalUsed).coerceIn(0f, 1f)
             val videosFrac = (state.videosBytes.toFloat() / totalUsed).coerceIn(0f, 1f)
@@ -157,27 +155,22 @@ fun SettingsScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = when {
-                                    isTelegramApi -> "Telegram Bot Cloud Active"
-                                    isPhoneConnected -> "Telegram Session + Local Cache"
-                                    else -> "On-Device Storage"
-                                },
+                                text = if (isTelegramApi) "Telegram Cloud Active" else "On-Device Storage",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "${Formatters.formatBytes(state.totalDriveBytes)} used • ${state.totalChunksCount} chunk(s)",
+                                text = "${Formatters.formatBytes(state.totalDriveBytes)} used • Original size upload",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
 
-                    // Segmented Bar
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(10.dp)
+                            .height(8.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -188,7 +181,6 @@ fun SettingsScreen(
                         if (vaultFrac > 0.01f) Box(Modifier.weight(vaultFrac).fillMaxHeight().background(PhotosGreen))
                     }
 
-                    // Legend
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -204,561 +196,8 @@ fun SettingsScreen(
             }
         }
 
-        // Device Folder Auto-Upload (Zero-Permission SAF Folder Access)
-        item {
-            GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(PhotosGreen.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.FolderOpen,
-                                contentDescription = null,
-                                tint = PhotosGreen
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Device Folder Auto-Upload",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = if (state.settings.watchedFolderUris.isEmpty()) {
-                                    "Grant Camera / Pictures folder access once"
-                                } else {
-                                    val lastTxt = if (state.settings.lastWatchedFolderScanAt > 0L) {
-                                        " • Last scan ${Formatters.formatDateTime(state.settings.lastWatchedFolderScanAt)}"
-                                    } else ""
-                                    "${state.settings.watchedFolderUris.size} folder(s) watched$lastTxt"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Auto-upload new photos",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = "New camera or saved photos auto-upload to Telegram when you open or return to the app",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = state.settings.autoUploadWatchedFolders,
-                            onCheckedChange = viewModel::setAutoUploadWatchedFolders,
-                            modifier = Modifier.testTag("auto_upload_watched_switch")
-                        )
-                    }
-
-                    if (state.settings.watchedFolderUris.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            state.settings.watchedFolderUris.forEach { uriStr ->
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.FolderOpen,
-                                            contentDescription = null,
-                                            tint = PhotosBlue,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            text = FolderWatcher.extractFolderDisplayName(uriStr),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        IconButton(onClick = { viewModel.removeWatchedFolder(uriStr) }) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Close,
-                                                contentDescription = "Remove folder",
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (state.isScanningFolders) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = state.folderScanProgressText.ifBlank { "Scanning folders..." },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            LinearProgressIndicator(
-                                progress = { state.folderScanFraction.coerceIn(0f, 1f) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(7.dp)
-                                    .clip(CircleShape)
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = onAddWatchedFolder,
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("add_watched_folder_button")
-                        ) {
-                            Icon(Icons.Rounded.CreateNewFolder, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Add Folder", maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = { viewModel.scanWatchedFolders(silent = false) },
-                            enabled = !state.isScanningFolders && state.settings.watchedFolderUris.isNotEmpty(),
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("scan_watched_folders_button")
-                        ) {
-                            Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Scan Now", maxLines = 1)
-                        }
-                    }
-                }
-            }
-        }
-
-        // All Photos Backup Card
-        item {
-            GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    when {
-                                        state.isBackingUpAll -> MaterialTheme.colorScheme.primaryContainer
-                                        state.pendingBackupCount > 0 -> PhotosYellow.copy(alpha = 0.2f)
-                                        else -> PhotosGreen.copy(alpha = 0.16f)
-                                    }
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = when {
-                                    state.isBackingUpAll -> Icons.Rounded.CloudUpload
-                                    state.pendingBackupCount > 0 -> Icons.Rounded.CloudQueue
-                                    else -> Icons.Rounded.CloudDone
-                                },
-                                contentDescription = null,
-                                tint = when {
-                                    state.isBackingUpAll -> MaterialTheme.colorScheme.primary
-                                    state.pendingBackupCount > 0 -> PhotosYellow
-                                    else -> PhotosGreen
-                                }
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "All Photos Backup",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "${state.backedUpCount} backed up • ${state.pendingBackupCount} waiting",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Auto-backup photos",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = if (state.settings.autoBackupEnabled) {
-                                    "Automatically backs up new media to Telegram"
-                                } else {
-                                    "Manual one-tap backup enabled"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = state.settings.autoBackupEnabled,
-                            onCheckedChange = viewModel::setAutoBackupEnabled,
-                            modifier = Modifier.testTag("auto_backup_switch")
-                        )
-                    }
-
-                    if (state.isBackingUpAll) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = state.backupAllProgressText.ifBlank { "Uploading photos..." },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            LinearProgressIndicator(
-                                progress = { state.backupAllFraction.coerceIn(0f, 1f) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(7.dp)
-                                    .clip(CircleShape)
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = { viewModel.backupAllPhotos(silent = false) },
-                            enabled = !state.isBackingUpAll,
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("settings_backup_all_button")
-                        ) {
-                            Icon(Icons.Rounded.CloudUpload, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (state.isBackingUpAll) "Backing up..." else "Back up all photos",
-                                maxLines = 1
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = onPickGalleryMedia,
-                            shape = CircleShape,
-                            modifier = Modifier.testTag("settings_pick_photos_button")
-                        ) {
-                            Icon(Icons.Rounded.AddPhotoAlternate, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Pick photos", maxLines = 1)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Telegram Channel Auto-Sync (Import Existing Photos)
-        item {
-            GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(PhotosBlue.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (state.isSyncingFromTelegram) Icons.Rounded.CloudSync else Icons.Rounded.CloudDownload,
-                                contentDescription = null,
-                                tint = PhotosBlue
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Sync Existing Channel Photos",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = if (state.settings.lastTelegramSyncAt > 0L) {
-                                    "Last synced: ${Formatters.formatDateTime(state.settings.lastTelegramSyncAt)}"
-                                } else {
-                                    "Pull photos already stored in your Telegram channel"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Auto-sync on app open",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = "Automatically fetches new channel photos when opened",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = state.settings.autoSyncTelegramOnOpen,
-                            onCheckedChange = viewModel::setAutoSyncTelegramOnOpen,
-                            modifier = Modifier.testTag("auto_sync_tg_switch")
-                        )
-                    }
-
-                    if (state.isSyncingFromTelegram) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = state.syncFromTelegramProgressText.ifBlank { "Checking Telegram channel..." },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            LinearProgressIndicator(
-                                progress = { state.syncFromTelegramFraction.coerceIn(0f, 1f) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(7.dp)
-                                    .clip(CircleShape)
-                            )
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "Note: Telegram Bot API automatically delivers recent posts (last 24h). " +
-                                "To bring older photos into the app without creating duplicates in your channel, " +
-                                "forward them once to your bot DM and tap Sync below — they will appear under their original date.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(12.dp)
-                        )
-                    }
-
-                    Button(
-                        onClick = { viewModel.syncFromTelegramChannel(silent = false) },
-                        enabled = !state.isSyncingFromTelegram,
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_sync_channel_button")
-                    ) {
-                        Icon(Icons.Rounded.CloudSync, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = if (state.isSyncingFromTelegram) "Syncing..." else "Sync from Telegram Channel",
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-        }
-
-        // Telegram Phone + OTP Login Card (NO Google Login!)
-        item {
-            TelegramAuthCard(
-                settings = state.settings,
-                otpState = state.telegramOtpState,
-                onSendOtp = viewModel::sendTelegramOtp,
-                onVerifyOtp = viewModel::verifyTelegramOtp,
-                onResendOtp = viewModel::resendTelegramOtp,
-                onEditPhone = viewModel::editTelegramPhone,
-                onSwitchStorageTarget = viewModel::switchTelegramStorageTarget,
-                onLogoutTelegram = viewModel::logoutTelegramAccount
-            )
-        }
-
-        // Backup Quality (Storage Saver vs Original)
-        item {
-            GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Rounded.PhotoSizeSelectLarge, contentDescription = null, tint = PhotosBlue)
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Storage Saver Compression", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            text = if (state.settings.compressPhotosOnUpload) {
-                                "Saves space with crisp 2048px JPEG (85%)"
-                            } else {
-                                "Backing up full Original quality bytes"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = state.settings.compressPhotosOnUpload,
-                        onCheckedChange = viewModel::setCompressPhotosOnUpload,
-                        modifier = Modifier.testTag("photo_compression_switch")
-                    )
-                }
-            }
-        }
-
-        // Appearance Toggle
-        item {
-            GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Rounded.DarkMode, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Dark Theme", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            text = if (state.settings.isDarkTheme) "Obsidian charcoal dark mode" else "Clean white daylight mode",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = state.settings.isDarkTheme,
-                        onCheckedChange = viewModel::toggleDarkTheme,
-                        modifier = Modifier.testTag("theme_toggle_switch")
-                    )
-                }
-            }
-        }
-
-        // Large File Chunking Engine
-        item {
-            GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Splitscreen, null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text("Large File Chunking", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = "Splits files above threshold for 2GB+ & Telegram Bot limits.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf(
-                            1 to "1 MB",
-                            5 to "5 MB",
-                            10 to "10 MB",
-                            20 to "20 MB (TG)",
-                            50 to "50 MB",
-                            500 to "500 MB"
-                        ).forEach { (mb, label) ->
-                            FilterChip(
-                                selected = state.settings.chunkSizeMb == mb,
-                                onClick = { viewModel.setChunkSizeMb(mb) },
-                                shape = CircleShape,
-                                label = { Text(label) },
-                                modifier = Modifier.testTag("chunk_chip_$mb")
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Locked Folder Auto-Lock Timer
-        item {
-            GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.LockClock, null, tint = PhotosGreen)
-                        Spacer(Modifier.width(10.dp))
-                        Text("Locked Folder Auto-Lock", style = MaterialTheme.typography.titleMedium)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf(30 to "30s", 60 to "1 min", 300 to "5 min", 0 to "Never").forEach { (sec, label) ->
-                            FilterChip(
-                                selected = state.settings.vaultAutoLockSeconds == sec,
-                                onClick = { viewModel.setVaultAutoLockSeconds(sec) },
-                                shape = CircleShape,
-                                label = { Text(label) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Telegram Bot Credentials
-        item {
+        // 2. Telegram Bot API Credentials (front & center!)
+        item(key = "telegram_bot_api") {
             GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -769,7 +208,14 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Telegram Bot API", style = MaterialTheme.typography.titleMedium)
+                        Column {
+                            Text("Telegram Bot Connection", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (state.settings.isTelegramConfigured) "Connected • Ready for original-size backup" else "Required for cloud upload & sync",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (state.settings.isTelegramConfigured) PhotosGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         TextButton(onClick = { showGuide = !showGuide }) {
                             Icon(Icons.Rounded.HelpOutline, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
@@ -785,9 +231,9 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "1. Message @BotFather and run /newbot to copy your Bot Token.\n" +
+                                text = "1. Open @BotFather in Telegram and run /newbot to copy your Bot Token.\n" +
                                     "2. Create a private Channel and add your bot as Admin.\n" +
-                                    "3. Paste the Channel username (@my_backup) or ID (-100xxxxxxxxxx).",
+                                    "3. Paste the Channel username (@my_backup) or numeric ID (-100xxxxxxxxxx).",
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.padding(12.dp)
                             )
@@ -883,62 +329,461 @@ fun SettingsScreen(
                                 viewModel.saveTelegramCredentials("", "")
                             }
                         ) {
-                            Text("Clear Credentials (Local Storage)")
+                            Text("Disconnect Telegram")
                         }
                     }
                 }
             }
         }
 
-        // Index JSON Backup & Restore
-        item {
+        // 3. Device Folder Auto-Upload (Zero-Permission SAF)
+        item(key = "folder_auto_upload") {
             GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("Index Backup & Restore (.json)", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        text = "Export your albums, captions, file metadata, and Telegram chunk mappings as JSON.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(PhotosGreen.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.FolderOpen, null, tint = PhotosGreen)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Device Folder Auto-Upload", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (state.settings.watchedFolderUris.isEmpty()) {
+                                    "Pick Camera / Pictures folder once"
+                                } else {
+                                    val lastTxt = if (state.settings.lastWatchedFolderScanAt > 0L) {
+                                        " • ${Formatters.formatDateTime(state.settings.lastWatchedFolderScanAt)}"
+                                    } else ""
+                                    "${state.settings.watchedFolderUris.size} folder(s) watched$lastTxt"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-upload new photos", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                text = "New camera photos upload in original size when returning to app",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = state.settings.autoUploadWatchedFolders,
+                            onCheckedChange = viewModel::setAutoUploadWatchedFolders,
+                            modifier = Modifier.testTag("auto_upload_watched_switch")
+                        )
+                    }
+
+                    if (state.settings.watchedFolderUris.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            state.settings.watchedFolderUris.forEach { uriStr ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Rounded.FolderOpen, null, tint = PhotosBlue, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = FolderWatcher.extractFolderDisplayName(uriStr),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(onClick = { viewModel.removeWatchedFolder(uriStr) }) {
+                                            Icon(Icons.Rounded.Close, "Remove folder", modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (state.isScanningFolders) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = state.folderScanProgressText.ifBlank { "Scanning folders..." },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            LinearProgressIndicator(
+                                progress = { state.folderScanFraction.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape)
+                            )
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
-                            onClick = onExportIndexJson,
+                            onClick = onAddWatchedFolder,
                             shape = CircleShape,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("export_index_button")
+                            modifier = Modifier.weight(1f).testTag("add_watched_folder_button")
                         ) {
-                            Icon(Icons.Rounded.Download, null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.CreateNewFolder, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Export")
+                            Text("Add Folder", maxLines = 1)
                         }
                         OutlinedButton(
-                            onClick = onImportIndexJson,
+                            onClick = { viewModel.scanWatchedFolders(silent = false) },
+                            enabled = !state.isScanningFolders && state.settings.watchedFolderUris.isNotEmpty(),
                             shape = CircleShape,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("import_index_button")
+                            modifier = Modifier.weight(1f).testTag("scan_watched_folders_button")
                         ) {
-                            Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Import")
+                            Text("Scan Now", maxLines = 1)
                         }
                     }
-                    OutlinedButton(
-                        onClick = viewModel::sendBackupIndexToTelegram,
-                        enabled = state.settings.isTelegramConfigured,
-                        shape = CircleShape,
-                        modifier = Modifier.fillMaxWidth()
+                }
+            }
+        }
+
+        // 4. All Photos Backup
+        item(key = "all_photos_backup") {
+            GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.Send, null, modifier = Modifier.size(16.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        state.isBackingUpAll -> MaterialTheme.colorScheme.primaryContainer
+                                        state.pendingBackupCount > 0 -> PhotosYellow.copy(alpha = 0.2f)
+                                        else -> PhotosGreen.copy(alpha = 0.16f)
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = when {
+                                    state.isBackingUpAll -> Icons.Rounded.CloudUpload
+                                    state.pendingBackupCount > 0 -> Icons.Rounded.CloudQueue
+                                    else -> Icons.Rounded.CloudDone
+                                },
+                                contentDescription = null,
+                                tint = when {
+                                    state.isBackingUpAll -> MaterialTheme.colorScheme.primary
+                                    state.pendingBackupCount > 0 -> PhotosYellow
+                                    else -> PhotosGreen
+                                }
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("All Photos Backup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "${state.backedUpCount} backed up • ${state.pendingBackupCount} waiting",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-backup photos", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                text = "Always uploads full original size without compression",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = state.settings.autoBackupEnabled,
+                            onCheckedChange = viewModel::setAutoBackupEnabled,
+                            modifier = Modifier.testTag("auto_backup_switch")
+                        )
+                    }
+
+                    if (state.isBackingUpAll) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = state.backupAllProgressText.ifBlank { "Uploading photos..." },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            LinearProgressIndicator(
+                                progress = { state.backupAllFraction.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { viewModel.backupAllPhotos(silent = false) },
+                            enabled = !state.isBackingUpAll,
+                            shape = CircleShape,
+                            modifier = Modifier.weight(1f).testTag("settings_backup_all_button")
+                        ) {
+                            Icon(Icons.Rounded.CloudUpload, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (state.isBackingUpAll) "Backing up..." else "Back up all", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onPickGalleryMedia,
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("settings_pick_photos_button")
+                        ) {
+                            Icon(Icons.Rounded.AddPhotoAlternate, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Pick", maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Sync Existing Telegram Channel Photos
+        item(key = "channel_sync") {
+            GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(PhotosBlue.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (state.isSyncingFromTelegram) Icons.Rounded.CloudSync else Icons.Rounded.CloudDownload,
+                                contentDescription = null,
+                                tint = PhotosBlue
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Sync Existing Channel Photos", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (state.settings.lastTelegramSyncAt > 0L) {
+                                    "Last synced: ${Formatters.formatDateTime(state.settings.lastTelegramSyncAt)}"
+                                } else {
+                                    "Pull photos already stored in your Telegram channel"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-sync on app open", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                text = "Recent posts (24h) auto-load; forward older ones to bot DM",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = state.settings.autoSyncTelegramOnOpen,
+                            onCheckedChange = viewModel::setAutoSyncTelegramOnOpen,
+                            modifier = Modifier.testTag("auto_sync_tg_switch")
+                        )
+                    }
+
+                    if (state.isSyncingFromTelegram) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = state.syncFromTelegramProgressText.ifBlank { "Checking Telegram channel..." },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            LinearProgressIndicator(
+                                progress = { state.syncFromTelegramFraction.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape)
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = { viewModel.syncFromTelegramChannel(silent = false) },
+                        enabled = !state.isSyncingFromTelegram,
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_sync_channel_button")
+                    ) {
+                        Icon(Icons.Rounded.CloudSync, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Send Index to Telegram")
+                        Text(if (state.isSyncingFromTelegram) "Syncing..." else "Sync from Telegram Channel", maxLines = 1)
+                    }
+                }
+            }
+        }
+
+        // 6. Dark Theme Toggle
+        item(key = "theme") {
+            GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.DarkMode, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Dark Theme", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = if (state.settings.isDarkTheme) "Dark mode active" else "Light mode active",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = state.settings.isDarkTheme,
+                        onCheckedChange = viewModel::toggleDarkTheme,
+                        modifier = Modifier.testTag("theme_toggle_switch")
+                    )
+                }
+            }
+        }
+
+        // 7. Collapsible Advanced Options (Chunk Size, Auto-Lock, Index Backup)
+        item(key = "advanced_toggle") {
+            GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Advanced Settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        TextButton(onClick = { showAdvanced = !showAdvanced }) {
+                            Text(if (showAdvanced) "Hide" else "Show")
+                            Icon(if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null)
+                        }
+                    }
+
+                    AnimatedVisibility(visible = showAdvanced) {
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            // Safe Telegram Chunk Size
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.Splitscreen, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Large Video Chunk Size (max 45 MB)", style = MaterialTheme.typography.labelLarge)
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf(5 to "5 MB", 10 to "10 MB", 20 to "20 MB (Best)", 45 to "45 MB").forEach { (mb, label) ->
+                                        FilterChip(
+                                            selected = state.settings.chunkSizeMb == mb,
+                                            onClick = { viewModel.setChunkSizeMb(mb) },
+                                            shape = CircleShape,
+                                            label = { Text(label) },
+                                            modifier = Modifier.testTag("chunk_chip_$mb")
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Locked Folder Auto-Lock Timer
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.LockClock, null, tint = PhotosGreen, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Locked Folder Auto-Lock", style = MaterialTheme.typography.labelLarge)
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf(30 to "30s", 60 to "1 min", 300 to "5 min", 0 to "Never").forEach { (sec, label) ->
+                                        FilterChip(
+                                            selected = state.settings.vaultAutoLockSeconds == sec,
+                                            onClick = { viewModel.setVaultAutoLockSeconds(sec) },
+                                            shape = CircleShape,
+                                            label = { Text(label) }
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Index JSON Export / Import
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Index Backup (.json)", style = MaterialTheme.typography.labelLarge)
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = onExportIndexJson,
+                                        shape = CircleShape,
+                                        modifier = Modifier.weight(1f).testTag("export_index_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Download, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Export")
+                                    }
+                                    OutlinedButton(
+                                        onClick = onImportIndexJson,
+                                        shape = CircleShape,
+                                        modifier = Modifier.weight(1f).testTag("import_index_button")
+                                    ) {
+                                        Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Import")
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = viewModel::sendBackupIndexToTelegram,
+                                    enabled = state.settings.isTelegramConfigured,
+                                    shape = CircleShape,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.Send, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Send Index to Telegram")
+                                }
+                            }
+                        }
                     }
                 }
             }
