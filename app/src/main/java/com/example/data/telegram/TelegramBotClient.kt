@@ -11,6 +11,7 @@ import okio.BufferedSink
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 data class TelegramConnectionResult(
@@ -24,6 +25,28 @@ data class TelegramUploadResult(
     val ok: Boolean,
     val fileId: String? = null,
     val messageId: Long? = null,
+    val error: String? = null
+)
+
+data class TelegramMediaPost(
+    val updateId: Long,
+    val messageId: Long,
+    val chatId: Long,
+    val dateSeconds: Long,
+    val fileId: String,
+    val fileUniqueId: String?,
+    val fileName: String,
+    val mimeType: String,
+    val fileSize: Long,
+    val caption: String,
+    val isForwardedFromChannel: Boolean = false
+)
+
+data class TelegramSyncFetchResult(
+    val ok: Boolean,
+    val posts: List<TelegramMediaPost> = emptyList(),
+    val highestUpdateId: Long = 0L,
+    val matchedChatTitle: String? = null,
     val error: String? = null
 )
 
@@ -195,6 +218,271 @@ class TelegramBotClient {
         } catch (_: Exception) {
             false
         }
+    }
+
+    suspend fun fetchChannelMediaPosts(
+        botToken: String,
+        targetChatId: String,
+        offset: Long = 0L
+    ): TelegramSyncFetchResult = withContext(Dispatchers.IO) {
+        val cleanToken = botToken.trim()
+        val cleanTarget = targetChatId.trim()
+        if (cleanToken.isBlank() || cleanTarget.isBlank()) {
+            return@withContext TelegramSyncFetchResult(
+                ok = false,
+                error = "Bot Token and Channel ID are required."
+            )
+        }
+
+        try {
+            // Resolve canonical numeric ID and username for accurate matching
+            val encodedChat = URLEncoder.encode(cleanTarget, "UTF-8")
+            var resolvedChatId: Long? = cleanTarget.toLongOrNull()
+            var resolvedUsername: String? = if (cleanTarget.startsWith("@")) {
+                cleanTarget.removePrefix("@").lowercase()
+            } else null
+            var resolvedTitle: String? = null
+
+            val chatReq = Request.Builder()
+                .url("https://api.telegram.org/bot$cleanToken/getChat?chat_id=$encodedChat")
+                .get()
+                .build()
+            client.newCall(chatReq).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (body.isNotBlank()) {
+                    val chatJson = JSONObject(body)
+                    if (chatJson.optBoolean("ok", false)) {
+                        val chatObj = chatJson.getJSONObject("result")
+                        resolvedChatId = chatObj.optLong("id", 0L).takeIf { it != 0L } ?: resolvedChatId
+                        val uname = chatObj.optString("username").trim().lowercase()
+                        if (uname.isNotBlank()) resolvedUsername = uname
+                        resolvedTitle = chatObj.optString("title")
+                            .ifBlank { chatObj.optString("username") }
+                            .ifBlank { null }
+                    }
+                }
+            }
+
+            val allowedUpdates = URLEncoder.encode(
+                "[\"channel_post\",\"edited_channel_post\",\"message\"]",
+                "UTF-8"
+            )
+            val offsetParam = if (offset > 0L) "&offset=$offset" else ""
+            val updatesUrl = "https://api.telegram.org/bot$cleanToken/getUpdates?limit=100&timeout=0&allowed_updates=$allowedUpdates$offsetParam"
+
+            val updatesReq = Request.Builder()
+                .url(updatesUrl)
+                .get()
+                .build()
+            val rawBody = client.newCall(updatesReq).execute().use { resp ->
+                resp.body?.string().orEmpty()
+            }
+            if (rawBody.isBlank()) {
+                return@withContext TelegramSyncFetchResult(ok = false, error = "Empty response from Telegram")
+            }
+
+            val root = JSONObject(rawBody)
+            if (!root.optBoolean("ok", false)) {
+                return@withContext TelegramSyncFetchResult(
+                    ok = false,
+                    error = root.optString("description", "Failed to read Telegram updates")
+                )
+            }
+
+            val results = root.optJSONArray("result")
+            if (results == null || results.length() == 0) {
+                return@withContext TelegramSyncFetchResult(
+                    ok = true,
+                    posts = emptyList(),
+                    highestUpdateId = offset,
+                    matchedChatTitle = resolvedTitle
+                )
+            }
+
+            var highestUpdate = offset
+            val posts = mutableListOf<TelegramMediaPost>()
+
+            for (i in 0 until results.length()) {
+                val update = results.optJSONObject(i) ?: continue
+                val updateId = update.optLong("update_id", 0L)
+                if (updateId > highestUpdate) highestUpdate = updateId
+
+                val channelPost = update.optJSONObject("channel_post")
+                    ?: update.optJSONObject("edited_channel_post")
+                val regularMessage = update.optJSONObject("message")
+
+                val messageObj: JSONObject
+                var isForwarded = false
+
+                if (channelPost != null) {
+                    val chatObj = channelPost.optJSONObject("chat") ?: continue
+                    if (!matchesTargetChat(chatObj, resolvedChatId, resolvedUsername)) continue
+                    messageObj = channelPost
+                } else if (regularMessage != null) {
+                    val directChat = regularMessage.optJSONObject("chat")
+                    val forwardOriginChat = regularMessage.optJSONObject("forward_origin")?.optJSONObject("chat")
+                        ?: regularMessage.optJSONObject("forward_from_chat")
+
+                    val matchesDirect = directChat != null && matchesTargetChat(directChat, resolvedChatId, resolvedUsername)
+                    val matchesForward = forwardOriginChat != null && matchesTargetChat(forwardOriginChat, resolvedChatId, resolvedUsername)
+
+                    if (!matchesDirect && !matchesForward) continue
+                    isForwarded = matchesForward && !matchesDirect
+                    messageObj = regularMessage
+                } else {
+                    continue
+                }
+
+                val parsed = parseMediaFromMessage(
+                    updateId = updateId,
+                    message = messageObj,
+                    isForwarded = isForwarded
+                )
+                if (parsed != null) {
+                    posts += parsed
+                }
+            }
+
+            TelegramSyncFetchResult(
+                ok = true,
+                posts = posts,
+                highestUpdateId = highestUpdate,
+                matchedChatTitle = resolvedTitle
+            )
+        } catch (e: Exception) {
+            TelegramSyncFetchResult(
+                ok = false,
+                error = e.localizedMessage ?: "Network error while syncing from Telegram"
+            )
+        }
+    }
+
+    private fun matchesTargetChat(
+        chatObj: JSONObject,
+        targetId: Long?,
+        targetUsername: String?
+    ): Boolean {
+        val chatId = chatObj.optLong("id", 0L)
+        if (targetId != null && chatId == targetId) return true
+        val username = chatObj.optString("username").trim().lowercase()
+        if (!targetUsername.isNullOrBlank() && username.isNotBlank() && username == targetUsername) return true
+        return false
+    }
+
+    private fun parseMediaFromMessage(
+        updateId: Long,
+        message: JSONObject,
+        isForwarded: Boolean
+    ): TelegramMediaPost? {
+        val messageId = message.optLong("message_id", -1L)
+        if (messageId <= 0L) return null
+        val chatId = message.optJSONObject("chat")?.optLong("id", 0L) ?: 0L
+        val originalDate = message.optJSONObject("forward_origin")?.optLong("date", 0L)
+            ?.takeIf { it > 0L }
+            ?: message.optLong("forward_date", 0L).takeIf { it > 0L }
+            ?: message.optLong("date", System.currentTimeMillis() / 1000L)
+        val caption = message.optString("caption", "").trim()
+
+        val photoArr = message.optJSONArray("photo")
+        if (photoArr != null && photoArr.length() > 0) {
+            val best = photoArr.getJSONObject(photoArr.length() - 1)
+            val fid = best.optString("file_id")
+            if (fid.isNotBlank()) {
+                val safeName = buildMediaFileName(caption, "tg_photo_$messageId", "jpg")
+                return TelegramMediaPost(
+                    updateId = updateId,
+                    messageId = messageId,
+                    chatId = chatId,
+                    dateSeconds = originalDate,
+                    fileId = fid,
+                    fileUniqueId = best.optString("file_unique_id").ifBlank { null },
+                    fileName = safeName,
+                    mimeType = "image/jpeg",
+                    fileSize = best.optLong("file_size", 0L),
+                    caption = caption,
+                    isForwardedFromChannel = isForwarded
+                )
+            }
+        }
+
+        message.optJSONObject("document")?.let { doc ->
+            val fid = doc.optString("file_id")
+            if (fid.isNotBlank()) {
+                val rawName = doc.optString("file_name").ifBlank { "tg_file_$messageId" }
+                val mime = doc.optString("mime_type").ifBlank { "application/octet-stream" }
+                return TelegramMediaPost(
+                    updateId = updateId,
+                    messageId = messageId,
+                    chatId = chatId,
+                    dateSeconds = originalDate,
+                    fileId = fid,
+                    fileUniqueId = doc.optString("file_unique_id").ifBlank { null },
+                    fileName = rawName,
+                    mimeType = mime,
+                    fileSize = doc.optLong("file_size", 0L),
+                    caption = caption,
+                    isForwardedFromChannel = isForwarded
+                )
+            }
+        }
+
+        message.optJSONObject("video")?.let { vid ->
+            val fid = vid.optString("file_id")
+            if (fid.isNotBlank()) {
+                val rawName = vid.optString("file_name").ifBlank {
+                    buildMediaFileName(caption, "tg_video_$messageId", "mp4")
+                }
+                val mime = vid.optString("mime_type").ifBlank { "video/mp4" }
+                return TelegramMediaPost(
+                    updateId = updateId,
+                    messageId = messageId,
+                    chatId = chatId,
+                    dateSeconds = originalDate,
+                    fileId = fid,
+                    fileUniqueId = vid.optString("file_unique_id").ifBlank { null },
+                    fileName = rawName,
+                    mimeType = mime,
+                    fileSize = vid.optLong("file_size", 0L),
+                    caption = caption,
+                    isForwardedFromChannel = isForwarded
+                )
+            }
+        }
+
+        message.optJSONObject("audio")?.let { aud ->
+            val fid = aud.optString("file_id")
+            if (fid.isNotBlank()) {
+                val rawName = aud.optString("file_name").ifBlank {
+                    buildMediaFileName(caption, "tg_audio_$messageId", "mp3")
+                }
+                val mime = aud.optString("mime_type").ifBlank { "audio/mpeg" }
+                return TelegramMediaPost(
+                    updateId = updateId,
+                    messageId = messageId,
+                    chatId = chatId,
+                    dateSeconds = originalDate,
+                    fileId = fid,
+                    fileUniqueId = aud.optString("file_unique_id").ifBlank { null },
+                    fileName = rawName,
+                    mimeType = mime,
+                    fileSize = aud.optLong("file_size", 0L),
+                    caption = caption,
+                    isForwardedFromChannel = isForwarded
+                )
+            }
+        }
+
+        return null
+    }
+
+    private fun buildMediaFileName(caption: String, fallbackBase: String, ext: String): String {
+        val cleanedCaption = caption
+            .replace(Regex("[^A-Za-z0-9_\\- ]"), "")
+            .trim()
+            .replace(Regex("\\s+"), "_")
+            .take(28)
+        val base = if (cleanedCaption.length >= 3) cleanedCaption else fallbackBase
+        return if (base.lowercase().endsWith(".$ext")) base else "$base.$ext"
     }
 
     private class ProgressFileRequestBody(

@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -26,6 +27,10 @@ data class UserSettings(
     val telegramAccountName: String = "",
     val telegramSessionConnected: Boolean = false,
     val compressPhotosOnUpload: Boolean = true,
+    val autoBackupEnabled: Boolean = false,
+    val autoSyncTelegramOnOpen: Boolean = true,
+    val lastTelegramUpdateId: Long = 0L,
+    val lastTelegramSyncAt: Long = 0L,
     val vaultPinHash: String? = null,
     val vaultPinSalt: String? = null,
     val vaultAutoLockSeconds: Int = 60,
@@ -63,6 +68,10 @@ class AppPreferences(private val context: Context) {
         val TG_ACCOUNT_NAME = stringPreferencesKey("tg_account_name")
         val TG_SESSION_CONNECTED = booleanPreferencesKey("tg_session_connected")
         val COMPRESS_PHOTOS = booleanPreferencesKey("compress_photos")
+        val AUTO_BACKUP = booleanPreferencesKey("auto_backup_enabled")
+        val AUTO_SYNC_TG = booleanPreferencesKey("auto_sync_tg_on_open")
+        val LAST_TG_UPDATE_ID = longPreferencesKey("last_tg_update_id")
+        val LAST_TG_SYNC_AT = longPreferencesKey("last_tg_sync_at")
         val VAULT_PIN_HASH = stringPreferencesKey("vault_pin_hash")
         val VAULT_PIN_SALT = stringPreferencesKey("vault_pin_salt")
         val VAULT_AUTO_LOCK_SEC = intPreferencesKey("vault_auto_lock_sec")
@@ -88,6 +97,10 @@ class AppPreferences(private val context: Context) {
             telegramAccountName = prefs[Keys.TG_ACCOUNT_NAME] ?: "",
             telegramSessionConnected = prefs[Keys.TG_SESSION_CONNECTED] ?: false,
             compressPhotosOnUpload = prefs[Keys.COMPRESS_PHOTOS] ?: true,
+            autoBackupEnabled = prefs[Keys.AUTO_BACKUP] ?: false,
+            autoSyncTelegramOnOpen = prefs[Keys.AUTO_SYNC_TG] ?: true,
+            lastTelegramUpdateId = prefs[Keys.LAST_TG_UPDATE_ID] ?: 0L,
+            lastTelegramSyncAt = prefs[Keys.LAST_TG_SYNC_AT] ?: 0L,
             vaultPinHash = prefs[Keys.VAULT_PIN_HASH],
             vaultPinSalt = prefs[Keys.VAULT_PIN_SALT],
             vaultAutoLockSeconds = prefs[Keys.VAULT_AUTO_LOCK_SEC] ?: 60,
@@ -149,6 +162,22 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setCompressPhotosOnUpload(enabled: Boolean) {
         context.dataStore.edit { it[Keys.COMPRESS_PHOTOS] = enabled }
+    }
+
+    suspend fun setAutoBackupEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_BACKUP] = enabled }
+    }
+
+    suspend fun setAutoSyncTelegramOnOpen(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_SYNC_TG] = enabled }
+    }
+
+    suspend fun setLastTelegramUpdateId(updateId: Long) {
+        context.dataStore.edit { it[Keys.LAST_TG_UPDATE_ID] = updateId }
+    }
+
+    suspend fun setLastTelegramSyncAt(timestampMs: Long) {
+        context.dataStore.edit { it[Keys.LAST_TG_SYNC_AT] = timestampMs }
     }
 
     suspend fun setVaultCredentials(pinHash: String, pinSalt: String) {

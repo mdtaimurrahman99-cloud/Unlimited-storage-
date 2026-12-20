@@ -101,7 +101,6 @@ import com.example.ui.theme.PhotosYellow
 import com.example.ui.theme.TelefyCloudTheme
 import com.example.ui.viewmodel.DisplayFile
 import com.example.ui.viewmodel.MainTab
-import com.example.ui.viewmodel.PreviewUiState
 import com.example.ui.viewmodel.TelefyUiState
 import com.example.ui.viewmodel.TelefyViewModel
 
@@ -341,6 +340,11 @@ fun TelefyRootApp(
                             MainTab.SETTINGS -> SettingsScreen(
                                 state = state,
                                 viewModel = viewModel,
+                                onPickGalleryMedia = {
+                                    galleryPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                    )
+                                },
                                 onExportIndexJson = {
                                     exportIndexLauncher.launch("telefy_backup_index_${System.currentTimeMillis()}.json")
                                 },
@@ -392,11 +396,7 @@ fun TelefyRootApp(
     MediaPreviewModal(
         previewState = state.previewState,
         onClose = viewModel::closePreview,
-        onNavigateSibling = { nextFile ->
-            val currentSiblings = (state.previewState as? PreviewUiState.Ready)?.gallerySiblings
-                ?: emptyList()
-            viewModel.openPreview(nextFile, currentSiblings)
-        },
+        onResolvePageFile = viewModel::resolveLocalPreviewFile,
         onExportFile = launchExportFile,
         onToggleFavorite = viewModel::toggleFileStar,
         onToggleArchive = viewModel::toggleFileArchive,

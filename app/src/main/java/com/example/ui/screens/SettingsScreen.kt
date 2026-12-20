@@ -22,8 +22,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -42,6 +47,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -80,6 +86,7 @@ import com.example.ui.viewmodel.TelefyViewModel
 fun SettingsScreen(
     state: TelefyUiState,
     viewModel: TelefyViewModel,
+    onPickGalleryMedia: () -> Unit,
     onExportIndexJson: () -> Unit,
     onImportIndexJson: () -> Unit,
     modifier: Modifier = Modifier
@@ -186,6 +193,251 @@ fun SettingsScreen(
                         StorageLegendDot(PhotosPurple, "Videos", Formatters.formatBytes(state.videosBytes))
                         StorageLegendDot(PhotosYellow, "Files", Formatters.formatBytes(state.docsBytes))
                         StorageLegendDot(PhotosGreen, "Locked", Formatters.formatBytes(state.vaultBytes))
+                    }
+                }
+            }
+        }
+
+        // All Photos Backup Card
+        item {
+            GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        state.isBackingUpAll -> MaterialTheme.colorScheme.primaryContainer
+                                        state.pendingBackupCount > 0 -> PhotosYellow.copy(alpha = 0.2f)
+                                        else -> PhotosGreen.copy(alpha = 0.16f)
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = when {
+                                    state.isBackingUpAll -> Icons.Rounded.CloudUpload
+                                    state.pendingBackupCount > 0 -> Icons.Rounded.CloudQueue
+                                    else -> Icons.Rounded.CloudDone
+                                },
+                                contentDescription = null,
+                                tint = when {
+                                    state.isBackingUpAll -> MaterialTheme.colorScheme.primary
+                                    state.pendingBackupCount > 0 -> PhotosYellow
+                                    else -> PhotosGreen
+                                }
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "All Photos Backup",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "${state.backedUpCount} backed up • ${state.pendingBackupCount} waiting",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Auto-backup photos",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = if (state.settings.autoBackupEnabled) {
+                                    "Automatically backs up new media to Telegram"
+                                } else {
+                                    "Manual one-tap backup enabled"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = state.settings.autoBackupEnabled,
+                            onCheckedChange = viewModel::setAutoBackupEnabled,
+                            modifier = Modifier.testTag("auto_backup_switch")
+                        )
+                    }
+
+                    if (state.isBackingUpAll) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = state.backupAllProgressText.ifBlank { "Uploading photos..." },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            LinearProgressIndicator(
+                                progress = { state.backupAllFraction.coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(7.dp)
+                                    .clip(CircleShape)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = viewModel::backupAllPhotos,
+                            enabled = !state.isBackingUpAll,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_backup_all_button")
+                        ) {
+                            Icon(Icons.Rounded.CloudUpload, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (state.isBackingUpAll) "Backing up..." else "Back up all photos",
+                                maxLines = 1
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onPickGalleryMedia,
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("settings_pick_photos_button")
+                        ) {
+                            Icon(Icons.Rounded.AddPhotoAlternate, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Pick photos", maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Telegram Channel Auto-Sync (Import Existing Photos)
+        item {
+            GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(PhotosBlue.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (state.isSyncingFromTelegram) Icons.Rounded.CloudSync else Icons.Rounded.CloudDownload,
+                                contentDescription = null,
+                                tint = PhotosBlue
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Sync Existing Channel Photos",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (state.settings.lastTelegramSyncAt > 0L) {
+                                    "Last synced: ${Formatters.formatDateTime(state.settings.lastTelegramSyncAt)}"
+                                } else {
+                                    "Pull photos already stored in your Telegram channel"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Auto-sync on app open",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Automatically fetches new channel photos when opened",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = state.settings.autoSyncTelegramOnOpen,
+                            onCheckedChange = viewModel::setAutoSyncTelegramOnOpen,
+                            modifier = Modifier.testTag("auto_sync_tg_switch")
+                        )
+                    }
+
+                    if (state.isSyncingFromTelegram) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = state.syncFromTelegramProgressText.ifBlank { "Checking Telegram channel..." },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            LinearProgressIndicator(
+                                progress = { state.syncFromTelegramFraction.coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(7.dp)
+                                    .clip(CircleShape)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Note: Telegram Bot API automatically delivers recent posts (last 24h). " +
+                                "To bring older photos into the app without creating duplicates in your channel, " +
+                                "forward them once to your bot DM and tap Sync below — they will appear under their original date.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+
+                    Button(
+                        onClick = { viewModel.syncFromTelegramChannel(silent = false) },
+                        enabled = !state.isSyncingFromTelegram,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_sync_channel_button")
+                    ) {
+                        Icon(Icons.Rounded.CloudSync, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (state.isSyncingFromTelegram) "Syncing..." else "Sync from Telegram Channel",
+                            maxLines = 1
+                        )
                     }
                 }
             }

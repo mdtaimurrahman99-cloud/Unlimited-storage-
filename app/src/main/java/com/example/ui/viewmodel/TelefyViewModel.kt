@@ -131,6 +131,14 @@ data class TelefyUiState(
     val settings: UserSettings = UserSettings(),
     val totalDriveBytes: Long = 0L,
     val totalChunksCount: Int = 0,
+    val pendingBackupCount: Int = 0,
+    val backedUpCount: Int = 0,
+    val isBackingUpAll: Boolean = false,
+    val backupAllProgressText: String = "",
+    val backupAllFraction: Float = 0f,
+    val isSyncingFromTelegram: Boolean = false,
+    val syncFromTelegramProgressText: String = "",
+    val syncFromTelegramFraction: Float = 0f,
     val isTestingTelegram: Boolean = false,
     val telegramTestResult: TelegramConnectionResult? = null,
     val telegramOtpState: TelegramOtpUiState = TelegramOtpUiState(),
@@ -166,6 +174,14 @@ class TelefyViewModel(
     private val _showActivitySheet = MutableStateFlow(false)
     private val _showCollageDialog = MutableStateFlow(false)
     private val _activeMemory = MutableStateFlow<MemoryHighlight?>(null)
+    private val _backupAllState = MutableStateFlow(BackupAllProgress())
+    private val _syncFromTelegramState = MutableStateFlow(BackupAllProgress())
+
+    private data class BackupAllProgress(
+        val isRunning: Boolean = false,
+        val text: String = "",
+        val fraction: Float = 0f
+    )
 
     private var autoLockJob: Job? = null
     private var otpCountdownJob: Job? = null
@@ -183,6 +199,10 @@ class TelefyViewModel(
     init {
         viewModelScope.launch {
             repository.ensureSeededWorkspace()
+            val settings = repository.settingsFlow.first()
+            if (settings.isTelegramConfigured && settings.autoSyncTelegramOnOpen) {
+                syncFromTelegramChannel(silent = true)
+            }
         }
     }
 
@@ -223,7 +243,9 @@ class TelefyViewModel(
         _showTransferSheet,
         _showActivitySheet,
         _showCollageDialog,
-        _activeMemory
+        _activeMemory,
+        _backupAllState,
+        _syncFromTelegramState
     ) { arr ->
         OverlayBundle(
             preview = arr[0] as PreviewUiState,
@@ -233,7 +255,9 @@ class TelefyViewModel(
             showTransfers = arr[4] as Boolean,
             showActivity = arr[5] as Boolean,
             showCollage = arr[6] as Boolean,
-            activeMemory = arr[7] as MemoryHighlight?
+            activeMemory = arr[7] as MemoryHighlight?,
+            backupAll = arr[8] as BackupAllProgress,
+            syncTg = arr[9] as BackupAllProgress
         )
     }
 
@@ -339,6 +363,9 @@ class TelefyViewModel(
         val videosList = activeDriveFiles.filter { it.category == FileCategory.VIDEO }
         val docsList = activeDriveFiles.filter { it.category !in setOf(FileCategory.IMAGE, FileCategory.VIDEO) }
 
+        val pendingBackup = galleryItems.count { it.entity.telegramFileId.isNullOrBlank() }
+        val backedUpMedia = galleryItems.count { !it.entity.telegramFileId.isNullOrBlank() }
+
         TelefyUiState(
             currentTab = nav.currentTab,
             currentFolderId = nav.currentFolderId,
@@ -379,6 +406,14 @@ class TelefyViewModel(
             settings = settings,
             totalDriveBytes = base.files.filter { !it.isTrashed }.sumOf { it.sizeBytes },
             totalChunksCount = base.chunks.size,
+            pendingBackupCount = pendingBackup,
+            backedUpCount = backedUpMedia,
+            isBackingUpAll = overlay.backupAll.isRunning,
+            backupAllProgressText = overlay.backupAll.text,
+            backupAllFraction = overlay.backupAll.fraction,
+            isSyncingFromTelegram = overlay.syncTg.isRunning,
+            syncFromTelegramProgressText = overlay.syncTg.text,
+            syncFromTelegramFraction = overlay.syncTg.fraction,
             isTestingTelegram = overlay.testingTg,
             telegramTestResult = overlay.tgResult,
             telegramOtpState = session.otpState,
@@ -902,6 +937,16 @@ class TelefyViewModel(
         }
     }
 
+    suspend fun resolveLocalPreviewFile(file: DisplayFile): File? {
+        return runCatching {
+            repository.reassembleFileForPreview(
+                file = file.entity,
+                resolvedName = file.displayName,
+                vaultKey = _vaultKey.value
+            )
+        }.getOrNull()
+    }
+
     fun closePreview() {
         _previewState.value = PreviewUiState.Hidden
     }
@@ -1068,7 +1113,14 @@ class TelefyViewModel(
     fun saveTelegramCredentials(token: String, chatId: String) {
         viewModelScope.launch {
             repository.setTelegramCredentials(token, chatId)
-            showMessage(if (token.isNotBlank()) "Telegram API endpoint saved" else "Switched to Local Room Storage")
+            val configured = token.isNotBlank() && chatId.isNotBlank()
+            showMessage(
+                if (configured) "Telegram connected — checking channel for existing photos..."
+                else "Switched to Local Room Storage"
+            )
+            if (configured) {
+                syncFromTelegramChannel(silent = false)
+            }
         }
     }
 
@@ -1183,6 +1235,113 @@ class TelefyViewModel(
         }
     }
 
+    fun setAutoBackupEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setAutoBackupEnabled(enabled)
+            showMessage(if (enabled) "Auto-backup enabled" else "Auto-backup paused")
+        }
+    }
+
+    fun setAutoSyncTelegramOnOpen(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setAutoSyncTelegramOnOpen(enabled)
+            showMessage(
+                if (enabled) "Auto-sync from Telegram channel enabled"
+                else "Auto-sync on app open paused"
+            )
+        }
+    }
+
+    fun syncFromTelegramChannel(silent: Boolean = false) {
+        if (_syncFromTelegramState.value.isRunning) return
+        viewModelScope.launch {
+            val settings = repository.settingsFlow.first()
+            if (!settings.isTelegramConfigured) {
+                if (!silent) {
+                    showMessage("Connect Telegram Bot Token & Channel ID in Backup tab first.")
+                    selectTab(MainTab.SETTINGS)
+                }
+                return@launch
+            }
+            _syncFromTelegramState.value = BackupAllProgress(
+                isRunning = true,
+                text = "Checking Telegram channel...",
+                fraction = 0f
+            )
+            val res = repository.syncMediaFromTelegramChannel { done, total, currentName ->
+                val frac = if (total > 0) done.toFloat() / total.toFloat() else 1f
+                _syncFromTelegramState.value = BackupAllProgress(
+                    isRunning = done < total,
+                    text = if (currentName.isNotBlank()) {
+                        "Importing ${done + 1}/$total • $currentName"
+                    } else {
+                        "Finishing sync..."
+                    },
+                    fraction = frac.coerceIn(0f, 1f)
+                )
+            }
+            _syncFromTelegramState.value = BackupAllProgress()
+            res.onSuccess { summary ->
+                if (!silent || summary.importedCount > 0) {
+                    val msg = buildString {
+                        when {
+                            summary.importedCount > 0 -> append("Synced ${summary.importedCount} new photo(s)/file(s) from Telegram!")
+                            summary.totalFoundCount == 0 -> append("No new photos found in recent Telegram updates.")
+                            else -> append("All channel photos are already in your app.")
+                        }
+                        if (summary.skippedTooLargeCount > 0) {
+                            append(" (${summary.skippedTooLargeCount} >20MB skipped)")
+                        }
+                        if (summary.failedCount > 0) {
+                            append(" (${summary.failedCount} failed)")
+                        }
+                    }
+                    showMessage(msg)
+                }
+            }
+            res.onFailure {
+                if (!silent) {
+                    showMessage(it.localizedMessage ?: "Telegram channel sync failed")
+                }
+            }
+        }
+    }
+
+    fun backupAllPhotos() {
+        if (_backupAllState.value.isRunning) return
+        if (!uiState.value.settings.isTelegramConfigured) {
+            showMessage("Connect Telegram Bot Token & Channel ID in Backup tab to back up all photos.")
+            selectTab(MainTab.SETTINGS)
+            return
+        }
+        viewModelScope.launch {
+            _backupAllState.value = BackupAllProgress(
+                isRunning = true,
+                text = "Preparing backup...",
+                fraction = 0f
+            )
+            val res = repository.backupAllPendingPhotos { done, total, currentName ->
+                val frac = if (total > 0) done.toFloat() / total.toFloat() else 1f
+                _backupAllState.value = BackupAllProgress(
+                    isRunning = done < total,
+                    text = if (currentName.isNotBlank()) "Backing up ${done + 1}/$total • $currentName" else "Finishing...",
+                    fraction = frac.coerceIn(0f, 1f)
+                )
+            }
+            _backupAllState.value = BackupAllProgress()
+            res.onSuccess { (ok, fail) ->
+                when {
+                    ok == 0 && fail == 0 -> showMessage("All photos are already backed up!")
+                    fail == 0 -> showMessage("Backed up all $ok photo(s) to Telegram!")
+                    else -> showMessage("Backed up $ok, failed $fail photo(s).")
+                }
+            }
+            res.onFailure {
+                showMessage(it.localizedMessage ?: "Backup failed")
+            }
+        }
+    }
+
     private fun startOtpCountdown() {
         otpCountdownJob?.cancel()
         otpCountdownJob = viewModelScope.launch {
@@ -1282,6 +1441,8 @@ class TelefyViewModel(
         val showTransfers: Boolean,
         val showActivity: Boolean,
         val showCollage: Boolean,
-        val activeMemory: MemoryHighlight?
+        val activeMemory: MemoryHighlight?,
+        val backupAll: BackupAllProgress,
+        val syncTg: BackupAllProgress
     )
 }

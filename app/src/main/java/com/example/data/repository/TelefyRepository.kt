@@ -1318,6 +1318,363 @@ class TelefyRepository(
         log("Telegram Account Disconnected", "Switched Telegram session to disconnected state.", "INFO")
     }
     suspend fun setCompressPhotosOnUpload(enabled: Boolean) = prefs.setCompressPhotosOnUpload(enabled)
+    suspend fun setAutoBackupEnabled(enabled: Boolean) = prefs.setAutoBackupEnabled(enabled)
+    suspend fun setAutoSyncTelegramOnOpen(enabled: Boolean) = prefs.setAutoSyncTelegramOnOpen(enabled)
+
+    data class TelegramChannelSyncSummary(
+        val importedCount: Int,
+        val skippedExistingCount: Int,
+        val skippedTooLargeCount: Int,
+        val failedCount: Int,
+        val totalFoundCount: Int,
+        val matchedChatTitle: String? = null
+    )
+
+    suspend fun syncMediaFromTelegramChannel(
+        onProgress: (done: Int, total: Int, currentName: String) -> Unit = { _, _, _ -> }
+    ): Result<TelegramChannelSyncSummary> = withContext(Dispatchers.IO) {
+        val settings = prefs.settingsFlow.first()
+        if (!settings.isTelegramConfigured) {
+            return@withContext Result.failure(
+                IllegalStateException("Connect Telegram Bot Token & Channel ID in Backup tab first.")
+            )
+        }
+
+        val fetchRes = telegramClient.fetchChannelMediaPosts(
+            botToken = settings.telegramBotToken,
+            targetChatId = settings.telegramChatId,
+            offset = if (settings.lastTelegramUpdateId > 0L) settings.lastTelegramUpdateId + 1L else 0L
+        )
+        if (!fetchRes.ok) {
+            return@withContext Result.failure(
+                IllegalStateException(fetchRes.error ?: "Failed to fetch updates from Telegram.")
+            )
+        }
+
+        val existingFiles = dao.getAllFilesOnce()
+        val existingMsgIds = existingFiles.mapNotNull { it.telegramMessageId }.toMutableSet()
+        val existingFileIds = existingFiles.mapNotNull { it.telegramFileId }.toMutableSet()
+
+        val maxDownloadBytes = 20L * 1024L * 1024L // Telegram Bot API getFile limit
+        var imported = 0
+        var skippedExisting = 0
+        var skippedTooLarge = 0
+        var failed = 0
+        var allSucceededWithoutTransientError = true
+
+        val uniquePosts = fetchRes.posts
+            .distinctBy { it.fileUniqueId ?: "${it.messageId}_${it.fileId}" }
+
+        if (uniquePosts.isEmpty()) {
+            prefs.setLastTelegramSyncAt(System.currentTimeMillis())
+            if (fetchRes.highestUpdateId > settings.lastTelegramUpdateId) {
+                prefs.setLastTelegramUpdateId(fetchRes.highestUpdateId)
+            }
+            return@withContext Result.success(
+                TelegramChannelSyncSummary(
+                    importedCount = 0,
+                    skippedExistingCount = 0,
+                    skippedTooLargeCount = 0,
+                    failedCount = 0,
+                    totalFoundCount = 0,
+                    matchedChatTitle = fetchRes.matchedChatTitle
+                )
+            )
+        }
+
+        uniquePosts.forEachIndexed { idx, post ->
+            onProgress(idx, uniquePosts.size, post.fileName)
+
+            val alreadyExists = (post.fileId in existingFileIds) ||
+                (!post.isForwardedFromChannel && post.messageId in existingMsgIds)
+            if (alreadyExists) {
+                skippedExisting++
+                return@forEachIndexed
+            }
+
+            if (post.fileSize > maxDownloadBytes) {
+                skippedTooLarge++
+                return@forEachIndexed
+            }
+
+            val fileId = UUID.randomUUID().toString()
+            val dir = File(chunksRootDir, fileId).apply { mkdirs() }
+            val dest = File(dir, "part_000.bin")
+            val taskId = UUID.randomUUID().toString()
+
+            addOrUpdateTask(
+                TransferTask(
+                    id = taskId,
+                    fileName = post.fileName,
+                    direction = TransferDirection.DOWNLOAD,
+                    status = TransferStatus.RUNNING,
+                    totalBytes = post.fileSize.coerceAtLeast(1L),
+                    processedBytes = 0L,
+                    currentChunk = 1,
+                    totalChunks = 1,
+                    modeLabel = "TG Sync",
+                    detailMessage = "Importing from Telegram channel..."
+                )
+            )
+
+            val downloaded = telegramClient.downloadFile(
+                botToken = settings.telegramBotToken,
+                telegramFileId = post.fileId,
+                destination = dest,
+                onProgress = { read, total ->
+                    updateTask(taskId) {
+                        it.copy(
+                            processedBytes = read,
+                            totalBytes = if (total > 0L) total else it.totalBytes
+                        )
+                    }
+                }
+            )
+
+            if (!downloaded || !dest.exists() || dest.length() <= 0L) {
+                failed++
+                allSucceededWithoutTransientError = false
+                dest.delete()
+                dir.delete()
+                updateTask(taskId) {
+                    it.copy(
+                        status = TransferStatus.FAILED,
+                        detailMessage = "Download failed",
+                        errorMessage = "Could not download from Telegram"
+                    )
+                }
+                return@forEachIndexed
+            }
+
+            val actualSize = dest.length()
+            val sha256 = computeFileSha256(dest)
+            val createdMs = if (post.dateSeconds > 0L) post.dateSeconds * 1000L else System.currentTimeMillis()
+            val nowMs = System.currentTimeMillis()
+
+            val fileEntity = FileEntity(
+                id = fileId,
+                name = post.fileName,
+                mimeType = post.mimeType,
+                sizeBytes = actualSize,
+                folderId = null,
+                isStarred = false,
+                isArchived = false,
+                isTrashed = false,
+                isVault = false,
+                isEncrypted = false,
+                isSplit = false,
+                chunkCount = 1,
+                chunkSizeBytes = actualSize.coerceAtLeast(1L),
+                telegramFileId = post.fileId,
+                telegramMessageId = post.messageId,
+                storageMode = "TELEGRAM_SYNCED",
+                sha256 = sha256,
+                caption = post.caption,
+                createdAt = createdMs,
+                updatedAt = nowMs
+            )
+
+            val chunkEntity = ChunkEntity(
+                id = UUID.randomUUID().toString(),
+                fileId = fileId,
+                chunkIndex = 0,
+                sizeBytes = actualSize,
+                localPath = dest.absolutePath,
+                telegramFileId = post.fileId,
+                telegramMessageId = post.messageId,
+                sha256 = sha256,
+                isEncrypted = false
+            )
+
+            dao.upsertFile(fileEntity)
+            dao.upsertChunks(listOf(chunkEntity))
+            existingFileIds.add(post.fileId)
+            existingMsgIds.add(post.messageId)
+            imported++
+
+            updateTask(taskId) {
+                it.copy(
+                    status = TransferStatus.COMPLETED,
+                    processedBytes = actualSize,
+                    totalBytes = actualSize,
+                    detailMessage = "Imported from Telegram"
+                )
+            }
+        }
+
+        prefs.setLastTelegramSyncAt(System.currentTimeMillis())
+        if (allSucceededWithoutTransientError && fetchRes.highestUpdateId > settings.lastTelegramUpdateId) {
+            prefs.setLastTelegramUpdateId(fetchRes.highestUpdateId)
+        }
+
+        onProgress(uniquePosts.size, uniquePosts.size, "")
+        log(
+            action = "Telegram Channel Sync",
+            detail = "Imported $imported new, $skippedExisting already in app, $skippedTooLarge >20MB, $failed failed.",
+            level = if (failed == 0) "SUCCESS" else "WARN"
+        )
+
+        Result.success(
+            TelegramChannelSyncSummary(
+                importedCount = imported,
+                skippedExistingCount = skippedExisting,
+                skippedTooLargeCount = skippedTooLarge,
+                failedCount = failed,
+                totalFoundCount = uniquePosts.size,
+                matchedChatTitle = fetchRes.matchedChatTitle
+            )
+        )
+    }
+
+    private fun computeFileSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    suspend fun backupAllPendingPhotos(
+        onProgress: (done: Int, total: Int, currentName: String) -> Unit
+    ): Result<Pair<Int, Int>> = withContext(Dispatchers.IO) {
+        val settings = prefs.settingsFlow.first()
+        if (!settings.isTelegramConfigured) {
+            return@withContext Result.failure(
+                IllegalStateException("Connect Telegram Bot Token & Channel ID in Backup tab first to sync all photos to cloud.")
+            )
+        }
+
+        val pendingFiles = dao.getAllFilesOnce().filter { file ->
+            !file.isVault &&
+                !file.isTrashed &&
+                file.telegramFileId.isNullOrBlank() &&
+                Formatters.classifyMime(file.mimeType, file.name) in setOf(
+                    com.example.ui.utils.FileCategory.IMAGE,
+                    com.example.ui.utils.FileCategory.VIDEO
+                )
+        }.sortedByDescending { it.createdAt }
+
+        if (pendingFiles.isEmpty()) {
+            return@withContext Result.success(0 to 0)
+        }
+
+        var succeeded = 0
+        var failed = 0
+        pendingFiles.forEachIndexed { idx, file ->
+            onProgress(idx, pendingFiles.size, file.name)
+            val taskId = UUID.randomUUID().toString()
+            val chunks = dao.getChunksForFile(file.id).sortedBy { it.chunkIndex }
+            val totalBytes = file.sizeBytes.coerceAtLeast(1L)
+
+            addOrUpdateTask(
+                TransferTask(
+                    id = taskId,
+                    fileName = file.name,
+                    direction = TransferDirection.UPLOAD,
+                    status = TransferStatus.RUNNING,
+                    totalBytes = totalBytes,
+                    processedBytes = 0L,
+                    currentChunk = 1,
+                    totalChunks = chunks.size.coerceAtLeast(1),
+                    modeLabel = "Backup All",
+                    detailMessage = "Uploading to Telegram..."
+                )
+            )
+
+            var firstTgId: String? = null
+            var firstMsgId: Long? = null
+            var allOk = chunks.isNotEmpty()
+            var uploadedBytes = 0L
+            val updatedChunks = mutableListOf<ChunkEntity>()
+
+            for ((cIdx, chunk) in chunks.withIndex()) {
+                val localFile = chunk.localPath?.let { File(it) }?.takeIf { it.exists() }
+                    ?: File(chunksRootDir, "${file.id}/part_%03d.bin".format(chunk.chunkIndex)).takeIf { it.exists() }
+
+                if (localFile == null) {
+                    allOk = false
+                    updatedChunks += chunk
+                    continue
+                }
+
+                val uploadName = if (chunks.size > 1) "${file.name}.part%03d".format(chunk.chunkIndex) else file.name
+                val res = telegramClient.sendDocument(
+                    botToken = settings.telegramBotToken,
+                    chatId = settings.telegramChatId,
+                    file = localFile,
+                    uploadFileName = uploadName,
+                    caption = "Telefy Photos Backup • ${file.name}"
+                )
+
+                if (res.ok && !res.fileId.isNullOrBlank()) {
+                    if (firstTgId == null) {
+                        firstTgId = res.fileId
+                        firstMsgId = res.messageId
+                    }
+                    updatedChunks += chunk.copy(
+                        telegramFileId = res.fileId,
+                        telegramMessageId = res.messageId
+                    )
+                } else {
+                    allOk = false
+                    updatedChunks += chunk
+                }
+                uploadedBytes += localFile.length()
+                updateTask(taskId) {
+                    it.copy(
+                        currentChunk = cIdx + 1,
+                        processedBytes = uploadedBytes.coerceAtMost(totalBytes),
+                        detailMessage = "Chunk ${cIdx + 1}/${chunks.size}"
+                    )
+                }
+            }
+
+            if (updatedChunks.isNotEmpty()) dao.upsertChunks(updatedChunks)
+            if (firstTgId != null) {
+                dao.upsertFile(
+                    file.copy(
+                        telegramFileId = firstTgId,
+                        telegramMessageId = firstMsgId,
+                        storageMode = "TELEGRAM_SYNCED",
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+
+            if (allOk && firstTgId != null) {
+                succeeded++
+                updateTask(taskId) {
+                    it.copy(
+                        status = TransferStatus.COMPLETED,
+                        processedBytes = totalBytes,
+                        detailMessage = "Backed up to Telegram"
+                    )
+                }
+            } else {
+                failed++
+                updateTask(taskId) {
+                    it.copy(
+                        status = TransferStatus.FAILED,
+                        detailMessage = "Backup failed",
+                        errorMessage = "Could not upload all chunks"
+                    )
+                }
+            }
+        }
+
+        onProgress(pendingFiles.size, pendingFiles.size, "")
+        log(
+            action = "Backup All Finished",
+            detail = "$succeeded backed up, $failed failed out of ${pendingFiles.size} photo(s)/video(s).",
+            level = if (failed == 0) "SUCCESS" else "WARN"
+        )
+        Result.success(succeeded to failed)
+    }
     suspend fun setViewMode(mode: String) = prefs.setViewMode(mode)
     suspend fun setSort(sortBy: String, sortAsc: Boolean) = prefs.setSort(sortBy, sortAsc)
     suspend fun setVaultAutoLockSeconds(seconds: Int) = prefs.setVaultAutoLockSeconds(seconds)
