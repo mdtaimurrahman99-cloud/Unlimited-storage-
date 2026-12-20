@@ -164,15 +164,21 @@ fun MediaPreviewModal(
         }
     }
 
-    val initialPage = remember(baseFile?.entity?.id, swipeItems.size) {
-        val idx = swipeItems.indexOfFirst { it.entity.id == baseFile?.entity?.id }
-        if (idx >= 0) idx else 0
+    val targetFileId = (previewState as? PreviewUiState.Ready)?.file?.entity?.id
+    val initialPage = remember(targetFileId, swipeItems) {
+        if (targetFileId == null || swipeItems.isEmpty()) 0
+        else swipeItems.indexOfFirst { it.entity.id == targetFileId }.coerceAtLeast(0)
     }
 
-    val pagerState = rememberPagerState(
-        initialPage = initialPage,
-        pageCount = { swipeItems.size.coerceAtLeast(1) }
-    )
+    // Create a fresh PagerState strictly once Ready with the tapped photo's exact initialPage
+    // (avoids getting stuck at page 0 when transitioning from PreviewUiState.Loading).
+    val pagerState = remember(previewState is PreviewUiState.Ready, targetFileId, swipeItems.size) {
+        androidx.compose.foundation.pager.PagerState(
+            currentPage = initialPage,
+            currentPageOffsetFraction = 0f,
+            pageCount = { swipeItems.size.coerceAtLeast(1) }
+        )
+    }
 
     // Keep track of the currently visible item as the user swipes
     val activeFile: DisplayFile? = remember(pagerState.currentPage, swipeItems, baseFile) {
