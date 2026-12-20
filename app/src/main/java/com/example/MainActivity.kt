@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -68,6 +69,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -75,6 +77,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -140,9 +144,14 @@ fun TelefyRootApp(
     state: TelefyUiState,
     viewModel: TelefyViewModel
 ) {
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingExportFile by remember { mutableStateOf<DisplayFile?>(null) }
     var sidebarCollapsed by remember { mutableStateOf(false) }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.onAppResumed()
+    }
 
     LaunchedEffect(state.snackbarMessage) {
         val msg = state.snackbarMessage
@@ -201,6 +210,20 @@ fun TelefyRootApp(
         contract = ActivityResultContracts.OpenDocument()
     ) { srcUri: Uri? ->
         if (srcUri != null) viewModel.importBackupIndexFromUri(srcUri)
+    }
+
+    val watchFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri: Uri? ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            viewModel.addWatchedFolder(treeUri.toString())
+        }
     }
 
     val launchExportFile: (DisplayFile) -> Unit = { file ->
@@ -340,6 +363,7 @@ fun TelefyRootApp(
                             MainTab.SETTINGS -> SettingsScreen(
                                 state = state,
                                 viewModel = viewModel,
+                                onAddWatchedFolder = { watchFolderLauncher.launch(null) },
                                 onPickGalleryMedia = {
                                     galleryPickerLauncher.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)

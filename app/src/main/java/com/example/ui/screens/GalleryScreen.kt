@@ -262,13 +262,20 @@ fun GalleryScreen(
                             }
                         }
 
-                        // All-Photos Backup & Channel Sync Status Banner
-                        if (!state.isGalleryMultiSelectActive && (state.isSyncingFromTelegram || state.isBackingUpAll || state.pendingBackupCount > 0 || state.allMediaFiles.isNotEmpty())) {
+                        // All-Photos Backup, Folder Auto-Upload & Channel Sync Status Banner
+                        if (!state.isGalleryMultiSelectActive && (state.isScanningFolders || state.isSyncingFromTelegram || state.isBackingUpAll || state.pendingBackupCount > 0 || state.allMediaFiles.isNotEmpty())) {
                             item(span = { GridItemSpan(effectiveColumns) }) {
                                 GalleryBackupStatusBanner(
                                     state = state,
-                                    onBackupAll = viewModel::backupAllPhotos,
-                                    onSyncChannel = { viewModel.syncFromTelegramChannel(silent = false) },
+                                    onBackupAll = { viewModel.backupAllPhotos(silent = false) },
+                                    onSyncChannel = {
+                                        if (state.settings.watchedFolderUris.isNotEmpty()) {
+                                            viewModel.scanWatchedFolders(silent = false)
+                                        }
+                                        if (state.settings.isTelegramConfigured) {
+                                            viewModel.syncFromTelegramChannel(silent = false)
+                                        }
+                                    },
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                                 )
                             }
@@ -663,6 +670,54 @@ private fun GalleryBackupStatusBanner(
     modifier: Modifier = Modifier
 ) {
     when {
+        state.isScanningFolders -> {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.78f),
+                modifier = modifier
+                    .fillMaxWidth()
+                    .testTag("gallery_folder_scan_progress_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudUpload,
+                            contentDescription = "Auto-uploading folder photos",
+                            tint = PhotosGreen,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = state.folderScanProgressText.ifBlank { "Scanning device folders..." },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${(state.folderScanFraction * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { state.folderScanFraction.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(CircleShape)
+                    )
+                }
+            }
+        }
+
         state.isSyncingFromTelegram -> {
             Surface(
                 shape = RoundedCornerShape(20.dp),

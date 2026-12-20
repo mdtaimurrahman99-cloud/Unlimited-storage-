@@ -13,6 +13,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import com.example.R
 import com.example.data.backup.BackupIndexImportResult
+import com.example.data.backup.FolderWatcher
 import com.example.data.backup.IndexBackupManager
 import com.example.data.crypto.VaultCryptoManager
 import com.example.data.local.ActivityLogEntity
@@ -26,6 +27,7 @@ import com.example.data.telegram.TelegramBotClient
 import com.example.data.telegram.TelegramConnectionResult
 import com.example.ui.utils.Formatters
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -1539,6 +1541,283 @@ class TelefyRepository(
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
+    suspend fun addWatchedFolderUri(uriString: String) = prefs.addWatchedFolderUri(uriString)
+    suspend fun removeWatchedFolderUri(uriString: String) = prefs.removeWatchedFolderUri(uriString)
+    suspend fun setAutoUploadWatchedFolders(enabled: Boolean) = prefs.setAutoUploadWatchedFolders(enabled)
+
+    data class WatchedFolderScanSummary(
+        val newImportedCount: Int,
+        val uploadedToTelegramCount: Int,
+        val skippedExistingCount: Int,
+        val failedCount: Int
+    )
+
+    suspend fun scanAndAutoUploadWatchedFolders(
+        onProgress: (done: Int, total: Int, currentName: String) -> Unit = { _, _, _ -> }
+    ): Result<WatchedFolderScanSummary> = withContext(Dispatchers.IO) {
+        val settings = prefs.settingsFlow.first()
+        if (settings.watchedFolderUris.isEmpty()) {
+            return@withContext Result.success(WatchedFolderScanSummary(0, 0, 0, 0))
+        }
+
+        val allScanned = settings.watchedFolderUris.flatMap { treeUri ->
+            FolderWatcher.scanTreeForMedia(context, treeUri)
+        }.distinctBy { it.dedupKey }
+
+        if (allScanned.isEmpty()) {
+            prefs.setLastWatchedFolderScanAt(System.currentTimeMillis())
+            return@withContext Result.success(WatchedFolderScanSummary(0, 0, 0, 0))
+        }
+
+        val seenKeys = settings.seenWatchedDocKeys
+        val existingFiles = dao.getAllFilesOnce()
+        val existingNameSizePairs = existingFiles.map { "${it.name}|${it.sizeBytes}" }.toMutableSet()
+        val existingSha256s = existingFiles.map { it.sha256 }.filter { it.isNotBlank() }.toMutableSet()
+
+        val candidates = allScanned.filter { doc ->
+            doc.dedupKey !in seenKeys
+        }
+
+        if (candidates.isEmpty()) {
+            prefs.setLastWatchedFolderScanAt(System.currentTimeMillis())
+            return@withContext Result.success(
+                WatchedFolderScanSummary(0, 0, allScanned.size, 0)
+            )
+        }
+
+        val newSeenKeys = mutableSetOf<String>()
+        var imported = 0
+        var uploaded = 0
+        var skipped = allScanned.size - candidates.size
+        var failed = 0
+        val effectiveChunkBytes = settings.chunkSizeMb.toLong().coerceAtLeast(1L) * 1024L * 1024L
+
+        candidates.forEachIndexed { idx, doc ->
+            onProgress(idx, candidates.size, doc.displayName)
+
+            val nameSizeKey = "${doc.displayName}|${doc.sizeBytes}"
+            if (nameSizeKey in existingNameSizePairs) {
+                newSeenKeys.add(doc.dedupKey)
+                skipped++
+                return@forEachIndexed
+            }
+
+            val fileId = UUID.randomUUID().toString()
+            val dir = File(chunksRootDir, fileId).apply { mkdirs() }
+            val dest = File(dir, "part_000.bin")
+
+            val copied = try {
+                context.contentResolver.openInputStream(doc.uri)?.use { input ->
+                    FileOutputStream(dest).use { out ->
+                        input.copyTo(out, bufferSize = 64 * 1024)
+                    }
+                }
+                dest.exists() && dest.length() > 0L
+            } catch (_: Exception) {
+                false
+            }
+
+            if (!copied) {
+                dest.delete()
+                dir.delete()
+                failed++
+                return@forEachIndexed
+            }
+
+            val sha256 = computeFileSha256(dest)
+            if (sha256 in existingSha256s) {
+                dest.delete()
+                dir.delete()
+                newSeenKeys.add(doc.dedupKey)
+                skipped++
+                return@forEachIndexed
+            }
+
+            val actualSize = dest.length()
+            val nowMs = System.currentTimeMillis()
+            val createdMs = if (doc.lastModifiedMs > 0L) doc.lastModifiedMs else nowMs
+            val chunkList = mutableListOf<ChunkEntity>()
+            var firstTgId: String? = null
+            var firstMsgId: Long? = null
+            var allChunksUploaded = true
+
+            // Split only if larger than configured chunk size (e.g. >20 MB videos for Telegram Bot)
+            if (actualSize > effectiveChunkBytes) {
+                var partIdx = 0
+                val partBuf = ByteArray(64 * 1024)
+                FileInputStream(dest).use { input ->
+                    while (true) {
+                        val partFile = File(dir, "part_%03d.bin".format(partIdx))
+                        var written = 0L
+                        var reachedEof = false
+                        FileOutputStream(partFile).use { out ->
+                            while (written < effectiveChunkBytes) {
+                                val toRead = minOf(partBuf.size.toLong(), effectiveChunkBytes - written).toInt()
+                                val n = input.read(partBuf, 0, toRead)
+                                if (n <= 0) {
+                                    reachedEof = true
+                                    break
+                                }
+                                out.write(partBuf, 0, n)
+                                written += n
+                            }
+                        }
+                        if (written <= 0L) {
+                            partFile.delete()
+                            break
+                        }
+                        chunkList += ChunkEntity(
+                            id = UUID.randomUUID().toString(),
+                            fileId = fileId,
+                            chunkIndex = partIdx,
+                            sizeBytes = written,
+                            localPath = partFile.absolutePath,
+                            sha256 = computeFileSha256(partFile),
+                            isEncrypted = false
+                        )
+                        partIdx++
+                        if (reachedEof) break
+                    }
+                }
+                dest.delete()
+            } else {
+                chunkList += ChunkEntity(
+                    id = UUID.randomUUID().toString(),
+                    fileId = fileId,
+                    chunkIndex = 0,
+                    sizeBytes = actualSize,
+                    localPath = dest.absolutePath,
+                    sha256 = sha256,
+                    isEncrypted = false
+                )
+            }
+
+            // Auto-upload directly to Telegram when configured
+            val finalChunks = if (settings.isTelegramConfigured) {
+                val updated = mutableListOf<ChunkEntity>()
+                for (chunk in chunkList) {
+                    val partFile = chunk.localPath?.let { File(it) }?.takeIf { it.exists() }
+                    if (partFile == null) {
+                        allChunksUploaded = false
+                        updated += chunk
+                        continue
+                    }
+                    val uploadName = if (chunkList.size > 1) "${doc.displayName}.part%03d".format(chunk.chunkIndex) else doc.displayName
+                    val res = sendDocumentWithRetry(
+                        botToken = settings.telegramBotToken,
+                        chatId = settings.telegramChatId,
+                        file = partFile,
+                        uploadFileName = uploadName,
+                        caption = "Auto-Upload • ${doc.displayName}"
+                    )
+                    if (res.ok && !res.fileId.isNullOrBlank()) {
+                        if (firstTgId == null) {
+                            firstTgId = res.fileId
+                            firstMsgId = res.messageId
+                        }
+                        updated += chunk.copy(
+                            telegramFileId = res.fileId,
+                            telegramMessageId = res.messageId
+                        )
+                    } else {
+                        allChunksUploaded = false
+                        updated += chunk
+                    }
+                }
+                updated
+            } else {
+                allChunksUploaded = false
+                chunkList
+            }
+
+            val fileEntity = FileEntity(
+                id = fileId,
+                name = doc.displayName,
+                mimeType = doc.mimeType,
+                sizeBytes = actualSize,
+                folderId = null,
+                isStarred = false,
+                isArchived = false,
+                isTrashed = false,
+                isVault = false,
+                isEncrypted = false,
+                isSplit = finalChunks.size > 1,
+                chunkCount = finalChunks.size,
+                chunkSizeBytes = effectiveChunkBytes,
+                telegramFileId = firstTgId,
+                telegramMessageId = firstMsgId,
+                storageMode = if (allChunksUploaded && firstTgId != null) "TELEGRAM_SYNCED" else "LOCAL_FALLBACK",
+                sha256 = sha256,
+                caption = "Auto-imported from ${FolderWatcher.extractFolderDisplayName(doc.treeUriString)}",
+                createdAt = createdMs,
+                updatedAt = nowMs
+            )
+
+            dao.upsertFile(fileEntity)
+            dao.upsertChunks(finalChunks)
+            existingNameSizePairs.add(nameSizeKey)
+            existingSha256s.add(sha256)
+            newSeenKeys.add(doc.dedupKey)
+            imported++
+            if (allChunksUploaded && firstTgId != null) uploaded++
+        }
+
+        prefs.addSeenWatchedDocKeys(newSeenKeys)
+        prefs.setLastWatchedFolderScanAt(System.currentTimeMillis())
+        onProgress(candidates.size, candidates.size, "")
+
+        if (imported > 0 || failed > 0) {
+            log(
+                action = "Folder Auto-Upload",
+                detail = "Imported $imported new file(s), uploaded $uploaded to Telegram, $skipped skipped, $failed failed.",
+                level = if (failed == 0) "SUCCESS" else "WARN"
+            )
+        }
+
+        Result.success(
+            WatchedFolderScanSummary(
+                newImportedCount = imported,
+                uploadedToTelegramCount = uploaded,
+                skippedExistingCount = skipped,
+                failedCount = failed
+            )
+        )
+    }
+
+    private suspend fun sendDocumentWithRetry(
+        botToken: String,
+        chatId: String,
+        file: File,
+        uploadFileName: String,
+        caption: String,
+        maxAttempts: Int = 3
+    ): com.example.data.telegram.TelegramUploadResult {
+        var lastResult = com.example.data.telegram.TelegramUploadResult(false, error = "Upload not started")
+        repeat(maxAttempts) { attempt ->
+            val res = telegramClient.sendDocument(
+                botToken = botToken,
+                chatId = chatId,
+                file = file,
+                uploadFileName = uploadFileName,
+                caption = caption
+            )
+            lastResult = res
+            if (res.ok && !res.fileId.isNullOrBlank()) return res
+
+            val err = res.error.orEmpty()
+            val retryAfterSec = Regex("retry after (\\d+)", RegexOption.IGNORE_CASE)
+                .find(err)?.groupValues?.getOrNull(1)?.toLongOrNull()
+            if (attempt < maxAttempts - 1) {
+                val waitMs = when {
+                    retryAfterSec != null -> (retryAfterSec.coerceIn(1L, 15L) * 1000L)
+                    else -> (attempt + 1) * 1500L
+                }
+                delay(waitMs)
+            }
+        }
+        return lastResult
+    }
+
     suspend fun backupAllPendingPhotos(
         onProgress: (done: Int, total: Int, currentName: String) -> Unit
     ): Result<Pair<Int, Int>> = withContext(Dispatchers.IO) {
@@ -1568,7 +1847,26 @@ class TelefyRepository(
         pendingFiles.forEachIndexed { idx, file ->
             onProgress(idx, pendingFiles.size, file.name)
             val taskId = UUID.randomUUID().toString()
-            val chunks = dao.getChunksForFile(file.id).sortedBy { it.chunkIndex }
+            var chunks = dao.getChunksForFile(file.id).sortedBy { it.chunkIndex }
+
+            // Fallback: if chunk rows were missing but local part_000.bin exists on disk, rebuild it
+            if (chunks.isEmpty()) {
+                val fallbackFile = File(chunksRootDir, "${file.id}/part_000.bin")
+                if (fallbackFile.exists() && fallbackFile.length() > 0L) {
+                    val rebuilt = ChunkEntity(
+                        id = UUID.randomUUID().toString(),
+                        fileId = file.id,
+                        chunkIndex = 0,
+                        sizeBytes = fallbackFile.length(),
+                        localPath = fallbackFile.absolutePath,
+                        sha256 = computeFileSha256(fallbackFile),
+                        isEncrypted = false
+                    )
+                    dao.upsertChunks(listOf(rebuilt))
+                    chunks = listOf(rebuilt)
+                }
+            }
+
             val totalBytes = file.sizeBytes.coerceAtLeast(1L)
 
             addOrUpdateTask(
@@ -1589,21 +1887,34 @@ class TelefyRepository(
             var firstTgId: String? = null
             var firstMsgId: Long? = null
             var allOk = chunks.isNotEmpty()
+            var lastError: String? = null
             var uploadedBytes = 0L
             val updatedChunks = mutableListOf<ChunkEntity>()
 
             for ((cIdx, chunk) in chunks.withIndex()) {
+                // Resume cleanly: skip chunks that already succeeded in an earlier attempt
+                if (!chunk.telegramFileId.isNullOrBlank()) {
+                    if (firstTgId == null) {
+                        firstTgId = chunk.telegramFileId
+                        firstMsgId = chunk.telegramMessageId
+                    }
+                    updatedChunks += chunk
+                    uploadedBytes += chunk.sizeBytes
+                    continue
+                }
+
                 val localFile = chunk.localPath?.let { File(it) }?.takeIf { it.exists() }
                     ?: File(chunksRootDir, "${file.id}/part_%03d.bin".format(chunk.chunkIndex)).takeIf { it.exists() }
 
                 if (localFile == null) {
                     allOk = false
+                    lastError = "Local file chunk missing on device"
                     updatedChunks += chunk
                     continue
                 }
 
                 val uploadName = if (chunks.size > 1) "${file.name}.part%03d".format(chunk.chunkIndex) else file.name
-                val res = telegramClient.sendDocument(
+                val res = sendDocumentWithRetry(
                     botToken = settings.telegramBotToken,
                     chatId = settings.telegramChatId,
                     file = localFile,
@@ -1622,6 +1933,7 @@ class TelefyRepository(
                     )
                 } else {
                     allOk = false
+                    lastError = res.error ?: "Telegram upload rejected"
                     updatedChunks += chunk
                 }
                 uploadedBytes += localFile.length()
@@ -1661,9 +1973,15 @@ class TelefyRepository(
                     it.copy(
                         status = TransferStatus.FAILED,
                         detailMessage = "Backup failed",
-                        errorMessage = "Could not upload all chunks"
+                        errorMessage = lastError ?: "Could not upload all chunks"
                     )
                 }
+                log(
+                    action = "Backup Failed",
+                    detail = "${file.name}: ${lastError ?: "Unknown error"}",
+                    level = "WARN",
+                    fileId = file.id
+                )
             }
         }
 

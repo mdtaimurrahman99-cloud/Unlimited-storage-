@@ -139,6 +139,9 @@ data class TelefyUiState(
     val isSyncingFromTelegram: Boolean = false,
     val syncFromTelegramProgressText: String = "",
     val syncFromTelegramFraction: Float = 0f,
+    val isScanningFolders: Boolean = false,
+    val folderScanProgressText: String = "",
+    val folderScanFraction: Float = 0f,
     val isTestingTelegram: Boolean = false,
     val telegramTestResult: TelegramConnectionResult? = null,
     val telegramOtpState: TelegramOtpUiState = TelegramOtpUiState(),
@@ -176,6 +179,7 @@ class TelefyViewModel(
     private val _activeMemory = MutableStateFlow<MemoryHighlight?>(null)
     private val _backupAllState = MutableStateFlow(BackupAllProgress())
     private val _syncFromTelegramState = MutableStateFlow(BackupAllProgress())
+    private val _folderScanState = MutableStateFlow(BackupAllProgress())
 
     private data class BackupAllProgress(
         val isRunning: Boolean = false,
@@ -199,9 +203,28 @@ class TelefyViewModel(
     init {
         viewModelScope.launch {
             repository.ensureSeededWorkspace()
-            val settings = repository.settingsFlow.first()
-            if (settings.isTelegramConfigured && settings.autoSyncTelegramOnOpen) {
-                syncFromTelegramChannel(silent = true)
+            runAutomaticSyncCycle(silent = true)
+        }
+    }
+
+    fun onAppResumed() {
+        viewModelScope.launch {
+            runAutomaticSyncCycle(silent = true)
+        }
+    }
+
+    private suspend fun runAutomaticSyncCycle(silent: Boolean) {
+        val settings = repository.settingsFlow.first()
+        if (settings.watchedFolderUris.isNotEmpty() && settings.autoUploadWatchedFolders) {
+            scanWatchedFolders(silent = silent)
+        }
+        if (settings.isTelegramConfigured && settings.autoSyncTelegramOnOpen) {
+            syncFromTelegramChannel(silent = silent)
+        }
+        if (settings.isTelegramConfigured && settings.autoBackupEnabled) {
+            val hasPending = uiState.value.pendingBackupCount > 0
+            if (hasPending && !_backupAllState.value.isRunning) {
+                backupAllPhotos(silent = silent)
             }
         }
     }
@@ -245,7 +268,8 @@ class TelefyViewModel(
         _showCollageDialog,
         _activeMemory,
         _backupAllState,
-        _syncFromTelegramState
+        _syncFromTelegramState,
+        _folderScanState
     ) { arr ->
         OverlayBundle(
             preview = arr[0] as PreviewUiState,
@@ -257,7 +281,8 @@ class TelefyViewModel(
             showCollage = arr[6] as Boolean,
             activeMemory = arr[7] as MemoryHighlight?,
             backupAll = arr[8] as BackupAllProgress,
-            syncTg = arr[9] as BackupAllProgress
+            syncTg = arr[9] as BackupAllProgress,
+            folderScan = arr[10] as BackupAllProgress
         )
     }
 
@@ -414,6 +439,9 @@ class TelefyViewModel(
             isSyncingFromTelegram = overlay.syncTg.isRunning,
             syncFromTelegramProgressText = overlay.syncTg.text,
             syncFromTelegramFraction = overlay.syncTg.fraction,
+            isScanningFolders = overlay.folderScan.isRunning,
+            folderScanProgressText = overlay.folderScan.text,
+            folderScanFraction = overlay.folderScan.fraction,
             isTestingTelegram = overlay.testingTg,
             telegramTestResult = overlay.tgResult,
             telegramOtpState = session.otpState,
@@ -1238,7 +1266,95 @@ class TelefyViewModel(
     fun setAutoBackupEnabled(enabled: Boolean) {
         viewModelScope.launch {
             repository.setAutoBackupEnabled(enabled)
-            showMessage(if (enabled) "Auto-backup enabled" else "Auto-backup paused")
+            if (enabled) {
+                if (uiState.value.settings.isTelegramConfigured) {
+                    showMessage("Auto-backup ON — backing up pending photos now...")
+                    backupAllPhotos(silent = false)
+                } else {
+                    showMessage("Auto-backup enabled (connect Telegram Bot to start uploads)")
+                }
+            } else {
+                showMessage("Auto-backup paused")
+            }
+        }
+    }
+
+    fun addWatchedFolder(uriString: String) {
+        viewModelScope.launch {
+            repository.addWatchedFolderUri(uriString)
+            showMessage("Folder access added — scanning for new photos...")
+            scanWatchedFolders(silent = false)
+        }
+    }
+
+    fun removeWatchedFolder(uriString: String) {
+        viewModelScope.launch {
+            repository.removeWatchedFolderUri(uriString)
+            showMessage("Stopped watching folder")
+        }
+    }
+
+    fun setAutoUploadWatchedFolders(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setAutoUploadWatchedFolders(enabled)
+            if (enabled) {
+                showMessage("Auto-upload for watched folders enabled")
+                scanWatchedFolders(silent = false)
+            } else {
+                showMessage("Watched folder auto-upload paused")
+            }
+        }
+    }
+
+    fun scanWatchedFolders(silent: Boolean = false) {
+        if (_folderScanState.value.isRunning) return
+        viewModelScope.launch {
+            val settings = repository.settingsFlow.first()
+            if (settings.watchedFolderUris.isEmpty()) {
+                if (!silent) {
+                    showMessage("Add a Camera or Pictures folder first to auto-upload new photos.")
+                }
+                return@launch
+            }
+            _folderScanState.value = BackupAllProgress(
+                isRunning = true,
+                text = "Scanning device folders...",
+                fraction = 0f
+            )
+            val res = repository.scanAndAutoUploadWatchedFolders { done, total, currentName ->
+                val frac = if (total > 0) done.toFloat() / total.toFloat() else 1f
+                _folderScanState.value = BackupAllProgress(
+                    isRunning = done < total,
+                    text = if (currentName.isNotBlank()) {
+                        "Auto-uploading ${done + 1}/$total • $currentName"
+                    } else {
+                        "Finishing scan..."
+                    },
+                    fraction = frac.coerceIn(0f, 1f)
+                )
+            }
+            _folderScanState.value = BackupAllProgress()
+            res.onSuccess { summary ->
+                if (!silent || summary.newImportedCount > 0) {
+                    val msg = buildString {
+                        when {
+                            summary.newImportedCount > 0 && summary.uploadedToTelegramCount > 0 ->
+                                append("Imported ${summary.newImportedCount} new photo(s) & uploaded ${summary.uploadedToTelegramCount} to Telegram!")
+                            summary.newImportedCount > 0 ->
+                                append("Imported ${summary.newImportedCount} new photo(s) from watched folder(s).")
+                            else ->
+                                append("All folder photos are already up to date.")
+                        }
+                        if (summary.failedCount > 0) append(" (${summary.failedCount} failed)")
+                    }
+                    showMessage(msg)
+                }
+            }
+            res.onFailure {
+                if (!silent) {
+                    showMessage(it.localizedMessage ?: "Folder scan failed")
+                }
+            }
         }
     }
 
@@ -1307,11 +1423,13 @@ class TelefyViewModel(
         }
     }
 
-    fun backupAllPhotos() {
+    fun backupAllPhotos(silent: Boolean = false) {
         if (_backupAllState.value.isRunning) return
         if (!uiState.value.settings.isTelegramConfigured) {
-            showMessage("Connect Telegram Bot Token & Channel ID in Backup tab to back up all photos.")
-            selectTab(MainTab.SETTINGS)
+            if (!silent) {
+                showMessage("Connect Telegram Bot Token & Channel ID in Backup tab to back up all photos.")
+                selectTab(MainTab.SETTINGS)
+            }
             return
         }
         viewModelScope.launch {
@@ -1330,14 +1448,18 @@ class TelefyViewModel(
             }
             _backupAllState.value = BackupAllProgress()
             res.onSuccess { (ok, fail) ->
-                when {
-                    ok == 0 && fail == 0 -> showMessage("All photos are already backed up!")
-                    fail == 0 -> showMessage("Backed up all $ok photo(s) to Telegram!")
-                    else -> showMessage("Backed up $ok, failed $fail photo(s).")
+                if (!silent || ok > 0 || fail > 0) {
+                    when {
+                        ok == 0 && fail == 0 -> showMessage("All photos are already backed up!")
+                        fail == 0 -> showMessage("Backed up all $ok photo(s) to Telegram!")
+                        else -> showMessage("Backed up $ok, failed $fail photo(s). Check Activity log for details.")
+                    }
                 }
             }
             res.onFailure {
-                showMessage(it.localizedMessage ?: "Backup failed")
+                if (!silent) {
+                    showMessage(it.localizedMessage ?: "Backup failed")
+                }
             }
         }
     }
@@ -1443,6 +1565,7 @@ class TelefyViewModel(
         val showCollage: Boolean,
         val activeMemory: MemoryHighlight?,
         val backupAll: BackupAllProgress,
-        val syncTg: BackupAllProgress
+        val syncTg: BackupAllProgress,
+        val folderScan: BackupAllProgress
     )
 }

@@ -13,8 +13,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -88,6 +91,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -250,6 +254,7 @@ fun MediaPreviewModal(
                             userScrollEnabled = !isCurrentPageZoomed,
                             pageSpacing = 12.dp,
                             beyondViewportPageCount = 1,
+                            key = { idx -> swipeItems[idx].entity.id },
                             modifier = Modifier.fillMaxSize()
                         ) { pageIdx ->
                             val pageItem = swipeItems[pageIdx]
@@ -278,6 +283,7 @@ fun MediaPreviewModal(
                                 when (pageItem.category) {
                                     FileCategory.IMAGE -> ZoomableImagePage(
                                         file = fileForPage,
+                                        isCurrentPage = pagerState.currentPage == pageIdx,
                                         contentDescription = pageItem.displayName,
                                         onSingleTap = { showChrome = !showChrome },
                                         onZoomChanged = { zoomed ->
@@ -521,6 +527,7 @@ private fun ViewerBottomAction(
 @Composable
 private fun ZoomableImagePage(
     file: File,
+    isCurrentPage: Boolean,
     contentDescription: String,
     onSingleTap: () -> Unit,
     onZoomChanged: (Boolean) -> Unit
@@ -528,23 +535,23 @@ private fun ZoomableImagePage(
     var scale by remember(file.absolutePath) { mutableFloatStateOf(1f) }
     var offset by remember(file.absolutePath) { mutableStateOf(Offset.Zero) }
 
-    LaunchedEffect(scale) {
-        onZoomChanged(scale > 1.05f)
+    LaunchedEffect(isCurrentPage) {
+        if (!isCurrentPage && scale != 1f) {
+            scale = 1f
+            offset = Offset.Zero
+        }
+    }
+
+    LaunchedEffect(scale, isCurrentPage) {
+        if (isCurrentPage) {
+            onZoomChanged(scale > 1.05f)
+        }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(file.absolutePath) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    val nextScale = (scale * zoom).coerceIn(1f, 5f)
-                    if (nextScale > 1.05f || scale > 1.05f) {
-                        scale = nextScale
-                        offset = if (nextScale > 1.05f) offset + pan else Offset.Zero
-                    }
-                }
-            }
             .pointerInput(file.absolutePath) {
                 detectTapGestures(
                     onTap = { onSingleTap() },
@@ -557,6 +564,39 @@ private fun ZoomableImagePage(
                         }
                     }
                 )
+            }
+            .pointerInput(file.absolutePath) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+                        val shouldHandleTransform = pressedCount >= 2 || scale > 1.05f
+                        if (shouldHandleTransform) {
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            val nextScale = (scale * zoomChange).coerceIn(1f, 5f)
+                            if (nextScale != scale || (nextScale > 1.05f && panChange != Offset.Zero)) {
+                                scale = nextScale
+                                offset = if (nextScale > 1.05f) {
+                                    val maxX = (size.width * (nextScale - 1f)) / 2f
+                                    val maxY = (size.height * (nextScale - 1f)) / 2f
+                                    Offset(
+                                        x = (offset.x + panChange.x).coerceIn(-maxX, maxX),
+                                        y = (offset.y + panChange.y).coerceIn(-maxY, maxY)
+                                    )
+                                } else {
+                                    Offset.Zero
+                                }
+                                event.changes.forEach { change ->
+                                    if (change.positionChanged()) change.consume()
+                                }
+                            }
+                        }
+                        // When scale <= 1.05f and only 1 finger drags, DO NOT consume:
+                        // HorizontalPager receives the swipe cleanly!
+                    } while (event.changes.any { it.pressed })
+                }
             },
         contentAlignment = Alignment.Center
     ) {

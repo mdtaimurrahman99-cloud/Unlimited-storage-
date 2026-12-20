@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -31,6 +32,10 @@ data class UserSettings(
     val autoSyncTelegramOnOpen: Boolean = true,
     val lastTelegramUpdateId: Long = 0L,
     val lastTelegramSyncAt: Long = 0L,
+    val watchedFolderUris: Set<String> = emptySet(),
+    val autoUploadWatchedFolders: Boolean = true,
+    val lastWatchedFolderScanAt: Long = 0L,
+    val seenWatchedDocKeys: Set<String> = emptySet(),
     val vaultPinHash: String? = null,
     val vaultPinSalt: String? = null,
     val vaultAutoLockSeconds: Int = 60,
@@ -72,6 +77,10 @@ class AppPreferences(private val context: Context) {
         val AUTO_SYNC_TG = booleanPreferencesKey("auto_sync_tg_on_open")
         val LAST_TG_UPDATE_ID = longPreferencesKey("last_tg_update_id")
         val LAST_TG_SYNC_AT = longPreferencesKey("last_tg_sync_at")
+        val WATCHED_FOLDER_URIS = stringSetPreferencesKey("watched_folder_uris")
+        val AUTO_UPLOAD_WATCHED = booleanPreferencesKey("auto_upload_watched_folders")
+        val LAST_FOLDER_SCAN_AT = longPreferencesKey("last_watched_folder_scan_at")
+        val SEEN_WATCHED_DOC_KEYS = stringSetPreferencesKey("seen_watched_doc_keys")
         val VAULT_PIN_HASH = stringPreferencesKey("vault_pin_hash")
         val VAULT_PIN_SALT = stringPreferencesKey("vault_pin_salt")
         val VAULT_AUTO_LOCK_SEC = intPreferencesKey("vault_auto_lock_sec")
@@ -101,6 +110,10 @@ class AppPreferences(private val context: Context) {
             autoSyncTelegramOnOpen = prefs[Keys.AUTO_SYNC_TG] ?: true,
             lastTelegramUpdateId = prefs[Keys.LAST_TG_UPDATE_ID] ?: 0L,
             lastTelegramSyncAt = prefs[Keys.LAST_TG_SYNC_AT] ?: 0L,
+            watchedFolderUris = prefs[Keys.WATCHED_FOLDER_URIS] ?: emptySet(),
+            autoUploadWatchedFolders = prefs[Keys.AUTO_UPLOAD_WATCHED] ?: true,
+            lastWatchedFolderScanAt = prefs[Keys.LAST_FOLDER_SCAN_AT] ?: 0L,
+            seenWatchedDocKeys = prefs[Keys.SEEN_WATCHED_DOC_KEYS] ?: emptySet(),
             vaultPinHash = prefs[Keys.VAULT_PIN_HASH],
             vaultPinSalt = prefs[Keys.VAULT_PIN_SALT],
             vaultAutoLockSeconds = prefs[Keys.VAULT_AUTO_LOCK_SEC] ?: 60,
@@ -178,6 +191,38 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setLastTelegramSyncAt(timestampMs: Long) {
         context.dataStore.edit { it[Keys.LAST_TG_SYNC_AT] = timestampMs }
+    }
+
+    suspend fun addWatchedFolderUri(uriString: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.WATCHED_FOLDER_URIS] ?: emptySet()
+            prefs[Keys.WATCHED_FOLDER_URIS] = current + uriString
+        }
+    }
+
+    suspend fun removeWatchedFolderUri(uriString: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.WATCHED_FOLDER_URIS] ?: emptySet()
+            prefs[Keys.WATCHED_FOLDER_URIS] = current - uriString
+        }
+    }
+
+    suspend fun setAutoUploadWatchedFolders(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_UPLOAD_WATCHED] = enabled }
+    }
+
+    suspend fun setLastWatchedFolderScanAt(timestampMs: Long) {
+        context.dataStore.edit { it[Keys.LAST_FOLDER_SCAN_AT] = timestampMs }
+    }
+
+    suspend fun addSeenWatchedDocKeys(keys: Set<String>) {
+        if (keys.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.SEEN_WATCHED_DOC_KEYS] ?: emptySet()
+            // Cap at 5000 most recent keys to keep DataStore compact
+            val merged = (current + keys)
+            prefs[Keys.SEEN_WATCHED_DOC_KEYS] = if (merged.size > 5000) merged.toList().takeLast(5000).toSet() else merged
+        }
     }
 
     suspend fun setVaultCredentials(pinHash: String, pinSalt: String) {
