@@ -13,55 +13,53 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
-import androidx.fragment.app.FragmentActivity
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CloudDone
-import androidx.compose.material.icons.outlined.FolderCopy
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.FolderCopy
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -74,20 +72,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -101,25 +96,34 @@ import com.example.ui.screens.ActivityBottomSheet
 import com.example.ui.screens.CollageMakerDialog
 import com.example.ui.screens.DriveScreen
 import com.example.ui.screens.GalleryScreen
+import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MediaPreviewModal
 import com.example.ui.screens.MemoryStoryModal
+import com.example.ui.screens.PeopleSheet
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StorageUsageSheet
+import com.example.ui.screens.ToolsScreen
 import com.example.ui.screens.TransferQueueBottomSheet
 import com.example.ui.screens.VaultScreen
-import java.util.Locale
 import com.example.ui.theme.LiquidGlassBackdrop
-import com.example.ui.theme.OutfitFamily
-import com.example.ui.theme.PhotosBlue
+import com.example.ui.theme.LocalLiquidGlass
 import com.example.ui.theme.PhotosGreen
-import com.example.ui.theme.PhotosRed
-import com.example.ui.theme.PhotosYellow
 import com.example.ui.theme.TelefyCloudTheme
+import com.example.ui.theme.TelefyInk
 import com.example.ui.viewmodel.DisplayFile
 import com.example.ui.viewmodel.MainTab
 import com.example.ui.viewmodel.TelefyUiState
 import com.example.ui.viewmodel.TelefyViewModel
+import java.util.Locale
+
+private val PRIMARY_NAV_TABS = listOf(
+    MainTab.HOME,
+    MainTab.DRIVE,
+    MainTab.SETTINGS,
+    MainTab.SEARCH,
+    MainTab.TOOLS
+)
 
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -175,10 +179,11 @@ fun TelefyRootApp(
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingExportFile by remember { mutableStateOf<DisplayFile?>(null) }
     var sidebarCollapsed by remember { mutableStateOf(false) }
+    var showPeopleSheet by remember { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { /* Graceful handling: notifications stay optional if denied */ }
+    ) { /* Graceful handling: notifications remain optional if denied */ }
 
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -208,10 +213,10 @@ fun TelefyRootApp(
         enabled = state.isGalleryMultiSelectActive ||
             state.isMultiSelectActive ||
             (state.currentTab == MainTab.DRIVE && (state.currentFolderId != null || state.driveFilter != com.example.ui.viewmodel.DriveFilter.ALL)) ||
-            state.currentTab != MainTab.GALLERY
+            state.currentTab != MainTab.HOME
     ) {
         if (!viewModel.navigateUpOneFolder()) {
-            viewModel.selectTab(MainTab.GALLERY)
+            viewModel.selectTab(MainTab.HOME)
         }
     }
 
@@ -261,6 +266,18 @@ fun TelefyRootApp(
         if (destUri != null) viewModel.exportActivityLogsToUri(destUri)
     }
 
+    val compressZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { destUri: Uri? ->
+        if (destUri != null) viewModel.compressLibraryFilesToUri(destUri)
+    }
+
+    val extractZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { srcUri: Uri? ->
+        if (srcUri != null) viewModel.extractZipFromUri(srcUri)
+    }
+
     val watchFolderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { treeUri: Uri? ->
@@ -278,6 +295,15 @@ fun TelefyRootApp(
     val launchExportFile: (DisplayFile) -> Unit = { file ->
         pendingExportFile = file
         exportFileLauncher.launch(file.displayName)
+    }
+
+    val launchExportLogs: () -> Unit = {
+        exportLogLauncher.launch("telefy_activity_log_${System.currentTimeMillis()}.txt")
+    }
+
+    val openActivitySheet: () -> Unit = {
+        if (state.activeTransferCount > 0) viewModel.setShowTransferSheet(true)
+        else viewModel.setShowActivitySheet(true)
     }
 
     LiquidGlassBackdrop {
@@ -298,15 +324,13 @@ fun TelefyRootApp(
                             }
                         }
                     ) {
-                        MainTab.entries.forEach { tab ->
-                            val selected = state.currentTab == tab
+                        PRIMARY_NAV_TABS.forEach { tab ->
+                            val selected = isTabHighlighted(state.currentTab, tab)
                             val labelText = localizedTabLabel(tab)
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { viewModel.selectTab(tab) },
-                                icon = {
-                                    TabNavIcon(tab = tab, label = labelText, selected = selected)
-                                },
+                                icon = { TabNavIcon(tab = tab, label = labelText, selected = selected) },
                                 label = if (!sidebarCollapsed) {
                                     { Text(labelText, maxLines = 1) }
                                 } else null
@@ -317,61 +341,13 @@ fun TelefyRootApp(
 
                 Scaffold(
                     modifier = Modifier.weight(1f),
-                    containerColor = MaterialTheme.colorScheme.background,
+                    containerColor = Color.Transparent,
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-                    topBar = {
-                        GooglePhotosTopBar(
-                            state = state,
-                            onAddPhotos = {
-                                galleryPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                                )
-                            },
-                            onOpenActivity = {
-                                if (state.activeTransferCount > 0) viewModel.setShowTransferSheet(true)
-                                else viewModel.setShowActivitySheet(true)
-                            },
-                            onToggleTheme = { viewModel.toggleDarkTheme(!state.settings.isDarkTheme) },
-                            onOpenConnection = { viewModel.selectTab(MainTab.SETTINGS) }
+                    snackbarHost = {
+                        SnackbarHost(
+                            hostState = snackbarHostState,
+                            modifier = Modifier.padding(bottom = if (isWideScreen) 16.dp else 94.dp)
                         )
-                    },
-                    bottomBar = {
-                        if (!isWideScreen) {
-                            NavigationBar(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                tonalElevation = 0.dp
-                            ) {
-                                MainTab.entries.forEach { tab ->
-                                    val selected = state.currentTab == tab
-                                    val labelText = localizedTabLabel(tab)
-                                    NavigationBarItem(
-                                        selected = selected,
-                                        onClick = { viewModel.selectTab(tab) },
-                                        icon = {
-                                            TabNavIcon(tab = tab, label = labelText, selected = selected)
-                                        },
-                                        label = {
-                                            Text(
-                                                text = labelText,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                        ),
-                                        modifier = Modifier.testTag("nav_${tab.name.lowercase()}")
-                                    )
-                                }
-                            }
-                        }
                     }
                 ) { innerPadding ->
                     Box(
@@ -380,6 +356,12 @@ fun TelefyRootApp(
                             .padding(innerPadding)
                     ) {
                         when (state.currentTab) {
+                            MainTab.HOME -> HomeScreen(
+                                state = state,
+                                viewModel = viewModel,
+                                onOpenActivity = openActivitySheet,
+                                onOpenPeople = { showPeopleSheet = true }
+                            )
                             MainTab.GALLERY -> GalleryScreen(
                                 state = state,
                                 viewModel = viewModel,
@@ -405,11 +387,24 @@ fun TelefyRootApp(
                                 state = state,
                                 viewModel = viewModel
                             )
+                            MainTab.TOOLS -> ToolsScreen(
+                                state = state,
+                                viewModel = viewModel,
+                                onExportLogs = launchExportLogs,
+                                onOpenActivity = openActivitySheet,
+                                onCompressZip = {
+                                    compressZipLauncher.launch("telefy_archive_${System.currentTimeMillis()}.zip")
+                                },
+                                onExtractZip = {
+                                    extractZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*"))
+                                }
+                            )
                             MainTab.VAULT -> VaultScreen(
                                 state = state,
                                 viewModel = viewModel,
                                 onPickVaultFiles = { vaultUploadLauncher.launch(arrayOf("*/*")) },
-                                onExportVaultFile = launchExportFile
+                                onExportVaultFile = launchExportFile,
+                                modifier = Modifier.statusBarsPadding()
                             )
                             MainTab.SETTINGS -> SettingsScreen(
                                 state = state,
@@ -426,9 +421,22 @@ fun TelefyRootApp(
                                 onImportIndexJson = {
                                     importIndexLauncher.launch(arrayOf("application/json", "*/*"))
                                 },
-                                onExportLogs = {
-                                    exportLogLauncher.launch("telefy_activity_log_${System.currentTimeMillis()}.txt")
-                                }
+                                onExportLogs = launchExportLogs
+                            )
+                        }
+
+                        // Floating White Capsule Bottom Navigation Bar matching ALL 7 Telefy Screenshots
+                        if (!isWideScreen) {
+                            TelefyFloatingBottomDock(
+                                currentTab = state.currentTab,
+                                isTelegramConnected = state.settings.isTelegramConfigured,
+                                hasPendingUploads = state.pendingBackupCount > 0 || state.activeTransferCount > 0,
+                                onSelectTab = viewModel::selectTab,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(horizontal = 16.dp)
+                                    .navigationBarsPadding()
+                                    .padding(bottom = 12.dp)
                             )
                         }
                     }
@@ -450,9 +458,7 @@ fun TelefyRootApp(
         ActivityBottomSheet(
             state = state,
             viewModel = viewModel,
-            onExportLogs = {
-                exportLogLauncher.launch("telefy_activity_log_${System.currentTimeMillis()}.txt")
-            },
+            onExportLogs = launchExportLogs,
             onDismiss = { viewModel.setShowActivitySheet(false) }
         )
     }
@@ -465,13 +471,19 @@ fun TelefyRootApp(
         )
     }
 
+    if (showPeopleSheet) {
+        PeopleSheet(
+            allFiles = state.allDriveFiles,
+            onOpenPreview = viewModel::openPreview,
+            onDismiss = { showPeopleSheet = false }
+        )
+    }
+
     state.duplicatePrompt?.let { prompt ->
         AlertDialog(
             onDismissRequest = viewModel::dismissDuplicatePrompt,
             title = { Text(stringResource(R.string.duplicate_title)) },
-            text = {
-                Text(stringResource(R.string.duplicate_body, prompt.duplicates.size))
-            },
+            text = { Text(stringResource(R.string.duplicate_body, prompt.duplicates.size)) },
             confirmButton = {
                 Button(
                     onClick = viewModel::skipDuplicatesAndUpload,
@@ -522,159 +534,164 @@ fun TelefyRootApp(
     )
 }
 
+private fun isTabHighlighted(currentTab: MainTab, dockTab: MainTab): Boolean = when {
+    currentTab == dockTab -> true
+    currentTab == MainTab.GALLERY && dockTab == MainTab.HOME -> true
+    currentTab == MainTab.VAULT && dockTab == MainTab.HOME -> true
+    else -> false
+}
+
 @Composable
-private fun GooglePhotosTopBar(
-    state: TelefyUiState,
-    onAddPhotos: () -> Unit,
-    onOpenActivity: () -> Unit,
-    onToggleTheme: () -> Unit,
-    onOpenConnection: () -> Unit
+private fun TelefyFloatingBottomDock(
+    currentTab: MainTab,
+    isTelegramConnected: Boolean,
+    hasPendingUploads: Boolean,
+    onSelectTab: (MainTab) -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = Modifier
+    val glass = LocalLiquidGlass.current
+    val dockShape = RoundedCornerShape(36.dp)
+    val dockBg = if (glass.isDark) Color(0xFF1B2028) else Color.White
+    val activePillBg = if (glass.isDark) Color(0xFFF3F4F6) else TelefyInk
+    val activePillFg = if (glass.isDark) TelefyInk else Color.White
+    val inactiveFg = if (glass.isDark) Color(0xFFB4BCC8) else Color(0xFF1F2937)
+
+    Surface(
+        shape = dockShape,
+        color = dockBg,
+        modifier = modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        // Brand Header with Google Photos-inspired multi-color pinwheel mark
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.weight(1f)
-        ) {
-            TelefyPinwheelLogo(modifier = Modifier.size(28.dp))
-            Text(
-                text = buildAnnotatedString {
-                    withStyle(
-                        SpanStyle(
-                            fontFamily = OutfitFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    ) {
-                        append("Telefy ")
-                    }
-                    withStyle(
-                        SpanStyle(
-                            fontFamily = OutfitFamily,
-                            fontWeight = FontWeight.Normal,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    ) {
-                        append("Photos")
-                    }
-                },
-                style = MaterialTheme.typography.titleLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            .height(68.dp)
+            .shadow(
+                elevation = if (glass.isDark) 12.dp else 14.dp,
+                shape = dockShape,
+                ambientColor = Color.Black.copy(alpha = 0.08f),
+                spotColor = Color.Black.copy(alpha = 0.12f)
             )
-        }
+            .testTag("floating_bottom_dock")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            PRIMARY_NAV_TABS.forEach { tab ->
+                val selected = isTabHighlighted(currentTab, tab)
+                val labelText = localizedTabLabel(tab)
+                val isCenterCloud = tab == MainTab.SETTINGS
+                val interaction = remember { MutableInteractionSource() }
 
-        // Right Action Icons (Add +, Activity Bell/History, Theme Toggle, Telegram Status Avatar)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(
-                onClick = onAddPhotos,
-                modifier = Modifier.testTag("top_upload_photos_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = "Add photos",
-                    tint = MaterialTheme.colorScheme.onSurface
+                val bg by animateColorAsState(
+                    targetValue = if (selected) activePillBg else Color.Transparent,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "dock_pill_bg"
                 )
-            }
+                val fg by animateColorAsState(
+                    targetValue = if (selected) activePillFg else inactiveFg,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "dock_pill_fg"
+                )
 
-            IconButton(
-                onClick = onOpenActivity,
-                modifier = Modifier.testTag("transfer_queue_button")
-            ) {
-                if (state.activeTransferCount > 0) {
-                    BadgedBox(badge = { Badge { Text("${state.activeTransferCount}") } }) {
+                if (isCenterCloud) {
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .background(bg)
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = null,
+                                onClick = { onSelectTab(tab) }
+                            )
+                            .testTag("nav_${tab.name.lowercase()}"),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.History,
-                            contentDescription = "Transfers & activity",
-                            tint = MaterialTheme.colorScheme.primary
+                            imageVector = if (selected) Icons.AutoMirrored.Rounded.Send else Icons.AutoMirrored.Outlined.Send,
+                            contentDescription = labelText,
+                            tint = fg,
+                            modifier = Modifier.size(23.dp)
+                        )
+                        // Subtle status dot matching all 7 screenshots
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = (-10).dp, y = 10.dp)
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        isTelegramConnected && !hasPendingUploads -> PhotosGreen
+                                        else -> Color(0xFF7B8794)
+                                    }
+                                )
                         )
                     }
                 } else {
-                    Icon(
-                        imageVector = Icons.Rounded.History,
-                        contentDescription = "Activity & logs",
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            }
-
-            IconButton(
-                onClick = onToggleTheme,
-                modifier = Modifier.testTag("header_theme_toggle")
-            ) {
-                Icon(
-                    imageVector = if (state.settings.isDarkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                    contentDescription = "Toggle theme",
-                    tint = MaterialTheme.colorScheme.onSurface
-                )
-            }
-
-            IconButton(
-                onClick = onOpenConnection,
-                modifier = Modifier.testTag("header_profile_button")
-            ) {
-                val isTgConnected = state.settings.isTelegramConfigured
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (isTgConnected) PhotosGreen.copy(alpha = 0.2f)
-                            else MaterialTheme.colorScheme.surfaceContainerHigh
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isTgConnected) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
-                        contentDescription = if (isTgConnected) "Telegram Connected" else "Telegram Not Connected",
-                        tint = if (isTgConnected) PhotosGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .height(52.dp)
+                            .clip(CircleShape)
+                            .background(bg)
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = null,
+                                onClick = { onSelectTab(tab) }
+                            )
+                            .padding(horizontal = if (selected) 18.dp else 14.dp)
+                            .testTag("nav_${tab.name.lowercase()}"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = tabIcon(tab, selected),
+                                contentDescription = labelText,
+                                tint = fg,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            if (selected) {
+                                Spacer(Modifier.width(7.dp))
+                                Text(
+                                    text = labelText,
+                                    color = fg,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-@Composable
-private fun TelefyPinwheelLogo(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val petalW = w * 0.44f
-        val petalH = h * 0.44f
-        val radius = CornerRadius(petalW * 0.45f, petalW * 0.45f)
-
-        val colors = listOf(PhotosRed, PhotosYellow, PhotosGreen, PhotosBlue)
-        colors.forEachIndexed { idx, color ->
-            rotate(degrees = idx * 90f, pivot = Offset(w / 2f, h / 2f)) {
-                drawRoundRect(
-                    color = color,
-                    topLeft = Offset(w * 0.5f - petalW * 0.5f, h * 0.04f),
-                    size = Size(petalW, petalH),
-                    cornerRadius = radius
-                )
-            }
-        }
-    }
+private fun tabIcon(tab: MainTab, selected: Boolean): ImageVector = when (tab) {
+    MainTab.HOME -> if (selected) Icons.Rounded.Home else Icons.Outlined.Home
+    MainTab.DRIVE -> if (selected) Icons.Rounded.Folder else Icons.Outlined.Folder
+    MainTab.SETTINGS -> if (selected) Icons.AutoMirrored.Rounded.Send else Icons.AutoMirrored.Outlined.Send
+    MainTab.SEARCH -> if (selected) Icons.Rounded.Search else Icons.Outlined.Search
+    MainTab.TOOLS -> if (selected) Icons.Rounded.GridView else Icons.Outlined.GridView
+    MainTab.GALLERY -> if (selected) Icons.Rounded.Home else Icons.Outlined.Home
+    MainTab.VAULT -> if (selected) Icons.Rounded.Home else Icons.Outlined.Home
 }
 
 @Composable
 private fun localizedTabLabel(tab: MainTab): String = when (tab) {
-    MainTab.GALLERY -> stringResource(R.string.nav_photos)
-    MainTab.DRIVE -> stringResource(R.string.nav_collections)
+    MainTab.HOME -> stringResource(R.string.nav_home)
+    MainTab.DRIVE -> stringResource(R.string.nav_files)
+    MainTab.SETTINGS -> stringResource(R.string.nav_cloud)
     MainTab.SEARCH -> stringResource(R.string.nav_search)
+    MainTab.TOOLS -> stringResource(R.string.nav_tools)
+    MainTab.GALLERY -> stringResource(R.string.nav_photos)
     MainTab.VAULT -> stringResource(R.string.nav_locked)
-    MainTab.SETTINGS -> stringResource(R.string.nav_backup)
 }
 
 @Composable
@@ -683,12 +700,5 @@ private fun TabNavIcon(
     label: String,
     selected: Boolean
 ) {
-    val icon: ImageVector = when (tab) {
-        MainTab.GALLERY -> if (selected) Icons.Rounded.PhotoLibrary else Icons.Outlined.PhotoLibrary
-        MainTab.DRIVE -> if (selected) Icons.Rounded.FolderCopy else Icons.Outlined.FolderCopy
-        MainTab.SEARCH -> if (selected) Icons.Rounded.Search else Icons.Outlined.Search
-        MainTab.VAULT -> if (selected) Icons.Rounded.Lock else Icons.Outlined.Lock
-        MainTab.SETTINGS -> if (selected) Icons.Rounded.CloudDone else Icons.Outlined.CloudDone
-    }
-    Icon(icon, contentDescription = label, modifier = Modifier.size(22.dp))
+    Icon(tabIcon(tab, selected), contentDescription = label, modifier = Modifier.size(22.dp))
 }

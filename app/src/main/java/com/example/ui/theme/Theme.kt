@@ -28,19 +28,18 @@ data class LiquidGlassTokens(
     val orbTertiary: Color
 )
 
-// Clean Material 3 Google Photos Tonal Surface tokens (crisp cards, soft borders, no muddy glare)
 private val DarkGlassTokens = LiquidGlassTokens(
     isDark = true,
-    glassFillTop = Color(0xFF1E1F20),
-    glassFillBottom = Color(0xFF1B1C1E),
-    glassFillElevated = Color(0xFF282A2C),
-    specularBorderTopLeft = Color(0xFF3E4044),
-    specularBorderMid = Color(0xFF2F3135),
-    specularBorderBottomRight = Color(0xFF282A2D),
+    glassFillTop = Color(0xFF181C23),
+    glassFillBottom = Color(0xFF151920),
+    glassFillElevated = Color(0xFF222731),
+    specularBorderTopLeft = Color(0xFF2E3541),
+    specularBorderMid = Color(0xFF262C36),
+    specularBorderBottomRight = Color(0xFF1F242D),
     innerSheenTop = Color.White.copy(alpha = 0.03f),
-    dockBackgroundTop = Color(0xFF1E1F20).copy(alpha = 0.96f),
-    dockBackgroundBottom = Color(0xFF1B1C1D).copy(alpha = 0.98f),
-    activePillFill = Color(0xFF004A77),
+    dockBackgroundTop = Color(0xFF1A1F27).copy(alpha = 0.98f),
+    dockBackgroundBottom = Color(0xFF171B22).copy(alpha = 0.99f),
+    activePillFill = Color(0xFFF3F4F6),
     orbPrimary = Color.Transparent,
     orbSecondary = Color.Transparent,
     orbTertiary = Color.Transparent
@@ -48,22 +47,22 @@ private val DarkGlassTokens = LiquidGlassTokens(
 
 private val LightGlassTokens = LiquidGlassTokens(
     isDark = false,
-    glassFillTop = Color(0xFFF3F6FC),
-    glassFillBottom = Color(0xFFF0F4F9),
-    glassFillElevated = Color(0xFFE9EEF6),
-    specularBorderTopLeft = Color(0xFFE2E7EF),
-    specularBorderMid = Color(0xFFDDE3EA),
-    specularBorderBottomRight = Color(0xFFD5DCE6),
-    innerSheenTop = Color.White.copy(alpha = 0.35f),
-    dockBackgroundTop = Color(0xFFF3F6FC).copy(alpha = 0.96f),
-    dockBackgroundBottom = Color(0xFFF0F4F9).copy(alpha = 0.98f),
-    activePillFill = Color(0xFFC2E7FF),
+    glassFillTop = Color(0xFFFFFFFF),
+    glassFillBottom = Color(0xFFFAFBFD),
+    glassFillElevated = Color(0xFFFFFFFF),
+    specularBorderTopLeft = Color(0xFFFFFFFF),
+    specularBorderMid = Color(0xFFE6EBF0),
+    specularBorderBottomRight = Color(0xFFDDE4EC),
+    innerSheenTop = Color.White.copy(alpha = 0.6f),
+    dockBackgroundTop = Color(0xFFFFFFFF).copy(alpha = 0.97f),
+    dockBackgroundBottom = Color(0xFFFAFCFE).copy(alpha = 0.99f),
+    activePillFill = Color(0xFF14181F),
     orbPrimary = Color.Transparent,
     orbSecondary = Color.Transparent,
     orbTertiary = Color.Transparent
 )
 
-val LocalLiquidGlass = staticCompositionLocalOf { DarkGlassTokens }
+val LocalLiquidGlass = staticCompositionLocalOf { LightGlassTokens }
 
 private val TelefyDarkColorScheme = darkColorScheme(
     primary = CyanPrimary,
@@ -79,20 +78,20 @@ private val TelefyDarkColorScheme = darkColorScheme(
     tertiaryContainer = EmeraldContainer,
     onTertiaryContainer = EmeraldOnContainer,
     background = DarkBackground,
-    onBackground = Color(0xFFE3E3E3),
+    onBackground = Color(0xFFF3F4F6),
     surface = DarkSurface,
-    onSurface = Color(0xFFE3E3E3),
+    onSurface = Color(0xFFF3F4F6),
     surfaceVariant = DarkSurfaceVariant,
-    onSurfaceVariant = Color(0xFFC4C7C5),
-    surfaceContainerLow = Color(0xFF1A1B1C),
+    onSurfaceVariant = Color(0xFF9CA3AF),
+    surfaceContainerLow = Color(0xFF14181F),
     surfaceContainer = DarkSurface,
     surfaceContainerHigh = DarkSurfaceVariant,
     outline = DarkOutline,
     outlineVariant = DarkOutlineSubtle,
     error = CoralError,
-    onError = Color(0xFF601410),
+    onError = Color(0xFF450A0A),
     errorContainer = CoralContainer,
-    onErrorContainer = Color(0xFFF9DEDC)
+    onErrorContainer = Color(0xFFFECACA)
 )
 
 private val TelefyLightColorScheme = lightColorScheme(
@@ -109,28 +108,28 @@ private val TelefyLightColorScheme = lightColorScheme(
     tertiaryContainer = LightTertiaryContainer,
     onTertiaryContainer = LightOnTertiaryContainer,
     background = LightBackground,
-    onBackground = Color(0xFF1F1F1F),
+    onBackground = Color(0xFF14181F),
     surface = LightSurface,
-    onSurface = Color(0xFF1F1F1F),
+    onSurface = Color(0xFF14181F),
     surfaceVariant = LightSurfaceVariant,
-    onSurfaceVariant = Color(0xFF444746),
-    surfaceContainerLow = Color(0xFFF8FAFD),
-    surfaceContainer = LightSurfaceVariant,
-    surfaceContainerHigh = Color(0xFFE9EEF6),
+    onSurfaceVariant = Color(0xFF647080),
+    surfaceContainerLow = Color(0xFFF5F7FA),
+    surfaceContainer = LightSurface,
+    surfaceContainerHigh = Color(0xFFEDF1F5),
     outline = LightOutline,
-    outlineVariant = Color(0xFFE4E8EE),
+    outlineVariant = LightDivider,
     error = LightError,
     onError = Color.White,
     errorContainer = LightErrorContainer,
-    onErrorContainer = Color(0xFF410E0B)
+    onErrorContainer = Color(0xFF7F1D1D)
 )
 
 val TelefyShapes = Shapes(
-    extraSmall = RoundedCornerShape(10.dp),
-    small = RoundedCornerShape(14.dp),
-    medium = RoundedCornerShape(20.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    extraSmall = RoundedCornerShape(12.dp),
+    small = RoundedCornerShape(16.dp),
+    medium = RoundedCornerShape(22.dp),
+    large = RoundedCornerShape(26.dp),
+    extraLarge = RoundedCornerShape(30.dp)
 )
 
 @Composable

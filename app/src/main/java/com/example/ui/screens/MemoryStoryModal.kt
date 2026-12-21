@@ -47,6 +47,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.ui.utils.Formatters
+import com.example.ui.utils.resolveDisplayThumbnailFile
 import com.example.ui.viewmodel.DisplayFile
 import com.example.ui.viewmodel.MemoryHighlight
 import kotlinx.coroutines.delay
@@ -69,8 +70,10 @@ fun MemoryStoryModal(
     val safeIndex = currentIndex.coerceIn(0, memory.items.lastIndex)
     val currentItem = memory.items[safeIndex]
 
-    val localFile = remember(currentItem.entity.id) {
-        File(chunksBaseDir, "${currentItem.entity.id}/part_000.bin").takeIf { it.exists() }
+    val localFile = remember(currentItem.entity.id, currentItem.entity.thumbnailLocalPath) {
+        File(chunksBaseDir, "${currentItem.entity.id}/part_000.bin")
+            .takeIf { it.exists() && !currentItem.entity.isEncrypted && !currentItem.entity.isSplit }
+            ?: resolveDisplayThumbnailFile(chunksBaseDir, currentItem.entity)
     }
 
     LaunchedEffect(safeIndex, memory.id) {

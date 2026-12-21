@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.ui.utils.FileCategory
+import com.example.ui.utils.resolveDisplayThumbnailFile
 import com.example.ui.viewmodel.DisplayFile
 import java.io.File
 
@@ -84,8 +85,8 @@ fun CollageMakerDialog(
                 ) {
                     items(photos, key = { it.entity.id }) { photo ->
                         val isSelected = photo.entity.id in selectedIds
-                        val file = remember(photo.entity.id) {
-                            File(chunksBaseDir, "${photo.entity.id}/part_000.bin").takeIf { it.exists() }
+                        val file = remember(photo.entity.id, photo.entity.thumbnailLocalPath) {
+                            resolveDisplayThumbnailFile(chunksBaseDir, photo.entity)
                         }
                         Box(
                             modifier = Modifier

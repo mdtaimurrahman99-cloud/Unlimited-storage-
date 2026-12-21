@@ -13,14 +13,17 @@ import com.example.data.repository.TelefyRepository
 import com.example.data.repository.TransferStatus
 import com.example.data.repository.TransferTask
 import android.util.Base64
+import com.example.data.backup.ZipArchiveManager
 import com.example.data.crypto.KeystoreSecretStore
 import com.example.data.telegram.TelegramConnectionResult
 import com.example.data.worker.TelefyWorkScheduler
 import com.example.ui.utils.FileCategory
 import com.example.ui.utils.Formatters
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -33,22 +36,25 @@ import java.io.File
 import javax.crypto.SecretKey
 
 enum class MainTab(val label: String) {
-    GALLERY("Photos"),
-    DRIVE("Collections"),
+    HOME("Home"),
+    DRIVE("Files"),
+    SETTINGS("Cloud"),
     SEARCH("Search"),
-    VAULT("Locked"),
-    SETTINGS("Backup")
+    TOOLS("Tools"),
+    GALLERY("Photos"),
+    VAULT("Vault")
 }
 
 enum class DriveFilter(val label: String) {
     ALL("All"),
-    IMAGES("Photos"),
+    IMAGES("Images"),
     VIDEOS("Videos"),
+    AUDIO("Audio"),
     DOCS("Docs"),
-    SPLIT("Split Files"),
-    STARRED("Favorites"),
+    SPLIT("Large files"),
+    STARRED("Starred"),
     ARCHIVE("Archive"),
-    TRASH("Trash")
+    TRASH("Recycle bin")
 }
 
 data class DisplayFile(
@@ -84,7 +90,7 @@ data class DuplicatePromptState(
 )
 
 data class TelefyUiState(
-    val currentTab: MainTab = MainTab.GALLERY,
+    val currentTab: MainTab = MainTab.HOME,
     val currentFolderId: String? = null,
     val breadcrumbs: List<FolderEntity> = emptyList(),
     val searchQuery: String = "",
@@ -189,7 +195,7 @@ class TelefyViewModel(
     private var autoLockJob: Job? = null
 
     private data class NavSessionState(
-        val currentTab: MainTab = MainTab.GALLERY,
+        val currentTab: MainTab = MainTab.HOME,
         val currentFolderId: String? = null,
         val searchQuery: String = "",
         val driveFilter: DriveFilter = DriveFilter.ALL,
@@ -320,7 +326,7 @@ class TelefyViewModel(
         val visibleFolders = when {
             isTrashView -> rawDriveFolders.filter { it.isTrashed }
             nav.driveFilter == DriveFilter.STARRED -> rawDriveFolders.filter { !it.isTrashed && it.isStarred }
-            nav.driveFilter in setOf(DriveFilter.IMAGES, DriveFilter.VIDEOS, DriveFilter.DOCS, DriveFilter.SPLIT, DriveFilter.ARCHIVE) ->
+            nav.driveFilter in setOf(DriveFilter.IMAGES, DriveFilter.VIDEOS, DriveFilter.AUDIO, DriveFilter.DOCS, DriveFilter.SPLIT, DriveFilter.ARCHIVE) ->
                 emptyList()
             nav.searchQuery.isNotBlank() ->
                 rawDriveFolders.filter { !it.isTrashed && it.name.contains(nav.searchQuery, ignoreCase = true) }
@@ -352,6 +358,7 @@ class TelefyViewModel(
                         DriveFilter.ALL -> isSearchOrGlobalFilter || (entity.folderId == nav.currentFolderId && !entity.isArchived)
                         DriveFilter.IMAGES -> !entity.isArchived && item.category == FileCategory.IMAGE
                         DriveFilter.VIDEOS -> !entity.isArchived && item.category == FileCategory.VIDEO
+                        DriveFilter.AUDIO -> !entity.isArchived && item.category == FileCategory.AUDIO
                         DriveFilter.DOCS -> !entity.isArchived && item.category in setOf(FileCategory.PDF, FileCategory.TEXT, FileCategory.ARCHIVE)
                         DriveFilter.SPLIT -> entity.isSplit
                         DriveFilter.STARRED -> entity.isStarred
@@ -1598,6 +1605,81 @@ class TelefyViewModel(
             }
             res.onFailure {
                 showMessage("Import failed: ${it.localizedMessage}")
+            }
+        }
+    }
+
+    fun compressLibraryFilesToUri(destUri: Uri) {
+        val candidates = uiState.value.allDriveFiles
+            .filter { !it.entity.isTrashed && !it.entity.isEncrypted }
+            .take(50)
+        if (candidates.isEmpty()) {
+            showMessage("No files available to compress.")
+            return
+        }
+        viewModelScope.launch {
+            showMessage("Creating ZIP archive...")
+            try {
+                val count = withContext(Dispatchers.IO) {
+                    val resolved = candidates.mapNotNull { file ->
+                        val local = runCatching {
+                            repository.reassembleFileForPreview(
+                                file = file.entity,
+                                resolvedName = file.displayName,
+                                vaultKey = null
+                            )
+                        }.getOrNull()
+                        if (local != null && local.exists() && local.length() > 0L) {
+                            file.displayName to local
+                        } else null
+                    }
+                    if (resolved.isEmpty()) return@withContext 0
+                    appContext.contentResolver.openOutputStream(destUri)?.use { out ->
+                        ZipArchiveManager.compressFilesToZip(resolved, out)
+                    } ?: 0
+                }
+                if (count > 0) {
+                    showMessage("Compressed $count file(s) into ZIP!")
+                } else {
+                    showMessage("No local files could be archived.")
+                }
+            } catch (e: Exception) {
+                showMessage("Compress failed: ${e.localizedMessage ?: "Unknown error"}")
+            }
+        }
+    }
+
+    fun extractZipFromUri(srcUri: Uri) {
+        viewModelScope.launch {
+            showMessage("Extracting ZIP archive...")
+            val tempDir = File(appContext.cacheDir, "zip_extract_${System.currentTimeMillis()}")
+            try {
+                val extractResult = withContext(Dispatchers.IO) {
+                    val input = appContext.contentResolver.openInputStream(srcUri)
+                        ?: throw IllegalStateException("Cannot open selected ZIP file.")
+                    input.use { stream ->
+                        ZipArchiveManager.extractZipToDirectory(stream, tempDir)
+                    }
+                }
+                val uris = extractResult.extractedFiles.map { Uri.fromFile(it) }
+                if (uris.isEmpty()) {
+                    showMessage("No files found inside ZIP archive.")
+                } else {
+                    repository.uploadUris(
+                        uris = uris,
+                        targetFolderId = _navState.value.currentFolderId,
+                        isVault = false,
+                        vaultKey = null
+                    )
+                    refreshFreeSpaceSummary()
+                    showMessage("Extracted & imported ${uris.size} file(s)!")
+                }
+            } catch (e: SecurityException) {
+                showMessage("Blocked unsafe ZIP: ${e.localizedMessage}")
+            } catch (e: Exception) {
+                showMessage("Extract failed: ${e.localizedMessage ?: "Invalid archive"}")
+            } finally {
+                withContext(Dispatchers.IO) { tempDir.deleteRecursively() }
             }
         }
     }

@@ -95,12 +95,18 @@ import com.example.ui.theme.PhotosGreen
 import com.example.ui.theme.PhotosRed
 import com.example.ui.theme.PhotosYellow
 import com.example.ui.utils.FileCategory
+import com.example.ui.utils.resolveDisplayThumbnailFile
 import com.example.ui.viewmodel.DisplayFile
 import com.example.ui.viewmodel.DriveFilter
 import com.example.ui.viewmodel.MainTab
 import com.example.ui.viewmodel.TelefyUiState
 import com.example.ui.viewmodel.TelefyViewModel
 import java.io.File
+
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.rounded.Search
+import com.example.ui.theme.LocalLiquidGlass
+import com.example.ui.theme.TelefyInk
 
 @Composable
 fun DriveScreen(
@@ -111,6 +117,7 @@ fun DriveScreen(
     onExportFile: (DisplayFile) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val glass = LocalLiquidGlass.current
     val context = LocalContext.current
     val chunksBaseDir = remember(context) { File(context.filesDir, "chunks") }
 
@@ -127,7 +134,88 @@ fun DriveScreen(
     val isArchive = state.driveFilter == DriveFilter.ARCHIVE
     val isCollectionsHome = state.currentFolderId == null && state.driveFilter == DriveFilter.ALL && state.searchQuery.isBlank()
 
-    Column(modifier = modifier.fillMaxSize()) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+    ) {
+        // Telefy Files Home Header matching Screenshot #4
+        if (isCollectionsHome) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 18.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Files",
+                    style = MaterialTheme.typography.headlineLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                val circleBg = if (glass.isDark) Color(0xFFF3F4F6) else TelefyInk
+                val circleFg = if (glass.isDark) TelefyInk else Color.White
+                Surface(
+                    onClick = { viewModel.selectTab(MainTab.SEARCH) },
+                    shape = CircleShape,
+                    color = circleBg,
+                    modifier = Modifier.size(48.dp).testTag("files_search_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Search, contentDescription = "Search files", tint = circleFg, modifier = Modifier.size(20.dp))
+                    }
+                }
+                Box {
+                    Surface(
+                        onClick = { sortMenuExpanded = true },
+                        shape = CircleShape,
+                        color = circleBg,
+                        modifier = Modifier.size(48.dp).testTag("files_sort_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort", tint = circleFg, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                    DropdownMenu(expanded = sortMenuExpanded, onDismissRequest = { sortMenuExpanded = false }) {
+                        listOf("DATE" to "Date", "NAME" to "Name", "SIZE" to "Size", "TYPE" to "Type").forEach { (key, label) ->
+                            val active = state.settings.sortBy == key
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (active) "$label (${if (state.settings.sortAsc) "Asc" else "Desc"})" else label,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                },
+                                onClick = {
+                                    sortMenuExpanded = false
+                                    val nextAsc = if (active) !state.settings.sortAsc else (key == "NAME")
+                                    viewModel.setSort(key, nextAsc)
+                                }
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    onClick = { viewModel.setViewMode(if (isGrid) "LIST" else "GRID") },
+                    shape = CircleShape,
+                    color = circleBg,
+                    modifier = Modifier.size(48.dp).testTag("files_layout_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isGrid) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
+                            contentDescription = "Toggle layout",
+                            tint = circleFg,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
         // Sub-view Header Bar (inside Album, Favorites, Archive, Trash, etc.)
         if (!isCollectionsHome) {
             Row(
@@ -420,8 +508,8 @@ fun DriveScreen(
                     }
                     items(state.visibleFolders, key = { "folder_${it.id}" }) { folder ->
                         val coverEntity = state.folderCoverMap[folder.id]
-                        val coverFile = remember(coverEntity?.id) {
-                            coverEntity?.let { File(chunksBaseDir, "${it.id}/part_000.bin").takeIf { f -> f.exists() } }
+                        val coverFile = remember(coverEntity?.id, coverEntity?.thumbnailLocalPath) {
+                            coverEntity?.let { resolveDisplayThumbnailFile(chunksBaseDir, it) }
                         }
                         val count = state.folderItemCountMap[folder.id] ?: 0
                         AlbumCoverCard(
@@ -461,9 +549,9 @@ fun DriveScreen(
                     }
                     items(state.visibleFiles, key = { "file_${it.entity.id}" }) { file ->
                         val selected = file.entity.id in state.selectedFileIds
-                        val thumbFile = remember(file.entity.id, file.entity.chunkCount) {
-                            if (file.category == FileCategory.IMAGE && !file.entity.isSplit && !file.entity.isEncrypted) {
-                                File(chunksBaseDir, "${file.entity.id}/part_000.bin").takeIf { it.exists() }
+                        val thumbFile = remember(file.entity.id, file.entity.thumbnailLocalPath, file.entity.chunkCount) {
+                            if (file.category == FileCategory.IMAGE) {
+                                resolveDisplayThumbnailFile(chunksBaseDir, file.entity)
                             } else null
                         }
                         FileCardItem(

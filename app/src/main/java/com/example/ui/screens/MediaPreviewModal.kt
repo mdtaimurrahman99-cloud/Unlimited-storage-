@@ -1,13 +1,27 @@
 package com.example.ui.screens
 
+import android.app.Activity
+import android.app.PictureInPictureParams
+import android.content.ComponentName
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
-import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.os.ParcelFileDescriptor
-import android.widget.MediaController
-import android.widget.VideoView
+import android.util.Rational
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import androidx.media3.ui.PlayerView
+import com.example.media.TelefyPlaybackService
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -55,6 +69,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tune
@@ -622,8 +637,35 @@ private fun ZoomableImagePage(
     }
 }
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 @Composable
 private fun VideoPlayerPreview(localFile: File) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val supportsPip = remember(context) {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    }
+
+    val exoPlayer = remember(localFile.absolutePath) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(Uri.fromFile(localFile)))
+            prepare()
+            playWhenReady = true
+        }
+    }
+
+    DisposableEffect(exoPlayer) {
+        onDispose {
+            exoPlayer.release()
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -632,47 +674,136 @@ private fun VideoPlayerPreview(localFile: File) {
     ) {
         AndroidView(
             factory = { ctx ->
-                VideoView(ctx).apply {
-                    val controller = MediaController(ctx)
-                    controller.setAnchorView(this)
-                    setMediaController(controller)
-                    setVideoURI(Uri.fromFile(localFile))
-                    setOnPreparedListener { mp ->
-                        mp.isLooping = false
-                        start()
-                    }
+                PlayerView(ctx).apply {
+                    player = exoPlayer
+                    useController = true
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                }
+            },
+            update = { view ->
+                if (view.player !== exoPlayer) {
+                    view.player = exoPlayer
                 }
             },
             modifier = Modifier.fillMaxSize()
         )
+
+        if (supportsPip && activity != null) {
+            Surface(
+                onClick = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        val size = exoPlayer.videoSize
+                        val ratio = if (size.width > 0 && size.height > 0) {
+                            val raw = size.width.toFloat() / size.height.toFloat()
+                            val clamped = raw.coerceIn(0.45f, 2.35f)
+                            Rational((clamped * 1000).toInt(), 1000)
+                        } else {
+                            Rational(16, 9)
+                        }
+                        runCatching {
+                            activity.enterPictureInPictureMode(
+                                PictureInPictureParams.Builder()
+                                    .setAspectRatio(ratio)
+                                    .build()
+                            )
+                        }
+                    }
+                },
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.62f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 72.dp, end = 16.dp)
+                    .size(48.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.PictureInPictureAlt,
+                        contentDescription = "Picture in Picture",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
 private fun AudioPlayerPreview(fileName: String, localFile: File) {
+    val context = LocalContext.current
+    var activePlayer by remember { mutableStateOf<Player?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
     var durationMs by remember { mutableIntStateOf(1) }
     var positionMs by remember { mutableIntStateOf(0) }
+    var usingBackgroundService by remember { mutableStateOf(false) }
 
-    val player = remember(localFile.absolutePath) {
-        MediaPlayer().apply {
-            setDataSource(localFile.absolutePath)
-            prepare()
-            durationMs = duration.coerceAtLeast(1)
-            setOnCompletionListener { isPlaying = false }
+    DisposableEffect(localFile.absolutePath) {
+        var controllerFuture: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
+        var fallbackExo: ExoPlayer? = null
+        var listener: Player.Listener? = null
+
+        fun attachPlayer(player: Player, isServiceBacked: Boolean) {
+            usingBackgroundService = isServiceBacked
+            activePlayer = player
+            val mediaItem = MediaItem.Builder()
+                .setUri(Uri.fromFile(localFile))
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(fileName)
+                        .setArtist("Telefy Cloud")
+                        .build()
+                )
+                .build()
+            player.setMediaItem(mediaItem)
+            player.prepare()
+            val pListener = object : Player.Listener {
+                override fun onIsPlayingChanged(playing: Boolean) {
+                    isPlaying = playing
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    val dur = player.duration
+                    if (dur > 0L) durationMs = dur.toInt().coerceAtLeast(1)
+                    if (playbackState == Player.STATE_ENDED) isPlaying = false
+                }
+            }
+            listener = pListener
+            player.addListener(pListener)
         }
-    }
 
-    DisposableEffect(player) {
+        val token = SessionToken(context, ComponentName(context, TelefyPlaybackService::class.java))
+        val future = MediaController.Builder(context, token).buildAsync()
+        controllerFuture = future
+        future.addListener(
+            {
+                val connected = runCatching { future.get() }.getOrNull()
+                if (connected != null) {
+                    attachPlayer(connected, isServiceBacked = true)
+                } else {
+                    val exo = ExoPlayer.Builder(context).build()
+                    fallbackExo = exo
+                    attachPlayer(exo, isServiceBacked = false)
+                }
+            },
+            ContextCompat.getMainExecutor(context)
+        )
+
         onDispose {
-            runCatching { player.stop() }
-            runCatching { player.release() }
+            listener?.let { l -> activePlayer?.removeListener(l) }
+            fallbackExo?.release()
+            controllerFuture?.let { MediaController.releaseFuture(it) }
+            activePlayer = null
         }
     }
 
-    LaunchedEffect(isPlaying, player) {
+    LaunchedEffect(isPlaying, activePlayer) {
         while (isPlaying) {
-            positionMs = runCatching { player.currentPosition }.getOrDefault(0)
+            val p = activePlayer
+            if (p != null) {
+                positionMs = p.currentPosition.toInt().coerceAtLeast(0)
+                if (p.duration > 0L) durationMs = p.duration.toInt().coerceAtLeast(1)
+            }
             delay(250L)
         }
     }
@@ -696,13 +827,20 @@ private fun AudioPlayerPreview(fileName: String, localFile: File) {
                     modifier = Modifier.size(64.dp)
                 )
                 Text(fileName, style = MaterialTheme.typography.titleLarge, maxLines = 2)
+                if (usingBackgroundService) {
+                    Text(
+                        text = "Background playback ready",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Slider(
-                    value = positionMs.toFloat(),
+                    value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat()),
                     onValueChange = {
                         positionMs = it.toInt()
-                        player.seekTo(positionMs)
+                        activePlayer?.seekTo(positionMs.toLong())
                     },
-                    valueRange = 0f..durationMs.toFloat()
+                    valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f)
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -713,14 +851,14 @@ private fun AudioPlayerPreview(fileName: String, localFile: File) {
                 }
                 Button(
                     onClick = {
-                        if (isPlaying) {
-                            player.pause()
-                            isPlaying = false
+                        val p = activePlayer ?: return@Button
+                        if (p.isPlaying) {
+                            p.pause()
                         } else {
-                            player.start()
-                            isPlaying = true
+                            p.play()
                         }
                     },
+                    enabled = activePlayer != null,
                     shape = CircleShape
                 ) {
                     Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null)

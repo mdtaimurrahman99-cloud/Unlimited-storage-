@@ -85,10 +85,15 @@ import com.example.ui.components.MoveToFolderDialog
 import com.example.ui.theme.PhotosGreen
 import com.example.ui.theme.PhotosYellow
 import com.example.ui.utils.FileCategory
+import com.example.ui.utils.resolveDisplayThumbnailFile
 import com.example.ui.viewmodel.DisplayFile
 import com.example.ui.viewmodel.MemoryHighlight
 import com.example.ui.viewmodel.TelefyUiState
 import com.example.ui.viewmodel.TelefyViewModel
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import com.example.ui.theme.TelefyInk
+import com.example.ui.viewmodel.MainTab
 import java.io.File
 
 private enum class GalleryFilter(val label: String) {
@@ -128,8 +133,40 @@ fun GalleryScreen(
 
     val columnsSetting = state.settings.galleryColumns.coerceIn(2, 4)
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(modifier = modifier.fillMaxSize().statusBarsPadding()) {
         Column(modifier = Modifier.fillMaxSize()) {
+            if (!state.isGalleryMultiSelectActive) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        onClick = { viewModel.selectTab(MainTab.HOME) },
+                        shape = CircleShape,
+                        color = TelefyInk,
+                        modifier = Modifier.size(48.dp).testTag("gallery_back_home_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back to Home",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Photos & videos",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
             // Multi-Select Header Bar OR Compact Filter/Density Bar
             if (state.isGalleryMultiSelectActive) {
                 Surface(
@@ -384,9 +421,9 @@ fun GalleryScreen(
                                     key = { "gallery_${it.entity.id}" },
                                     contentType = { "media_tile" }
                                 ) { mediaItem ->
-                                    val thumbFile = remember(mediaItem.entity.id, mediaItem.entity.updatedAt) {
-                                        if (mediaItem.category == FileCategory.IMAGE && !mediaItem.entity.isSplit) {
-                                            File(chunksBaseDir, "${mediaItem.entity.id}/part_000.bin").takeIf { it.exists() && it.length() > 0L }
+                                    val thumbFile = remember(mediaItem.entity.id, mediaItem.entity.thumbnailLocalPath, mediaItem.entity.updatedAt) {
+                                        if (mediaItem.category == FileCategory.IMAGE) {
+                                            resolveDisplayThumbnailFile(chunksBaseDir, mediaItem.entity)
                                         } else null
                                     }
                                     val isSelected = mediaItem.entity.id in state.selectedGalleryIds
@@ -421,7 +458,7 @@ fun GalleryScreen(
             exit = fadeOut() + slideOutVertically { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 18.dp, bottom = 16.dp)
+                .padding(end = 18.dp, bottom = 98.dp)
         ) {
             Surface(
                 onClick = onPickGalleryMedia,
@@ -470,9 +507,9 @@ private fun MemoryHighlightCard(
     onClick: () -> Unit
 ) {
     val coverItem = memory.items.firstOrNull()
-    val coverFile = remember(coverItem?.entity?.id) {
-        coverItem?.takeIf { it.category == FileCategory.IMAGE && !it.entity.isSplit }?.let {
-            File(chunksBaseDir, "${it.entity.id}/part_000.bin").takeIf { f -> f.exists() }
+    val coverFile = remember(coverItem?.entity?.id, coverItem?.entity?.thumbnailLocalPath) {
+        coverItem?.takeIf { it.category == FileCategory.IMAGE }?.let {
+            resolveDisplayThumbnailFile(chunksBaseDir, it.entity)
         }
     }
 

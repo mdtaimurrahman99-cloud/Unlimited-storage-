@@ -1,11 +1,16 @@
 package com.example
 
 import com.example.data.backup.IndexBackupManager
+import com.example.data.backup.ZipArchiveManager
 import com.example.data.crypto.VaultCryptoManager
 import com.example.data.local.ChunkEntity
 import com.example.data.local.FileEntity
 import com.example.data.local.FolderEntity
 import com.example.data.telegram.TelegramBotClient
+import com.example.data.worker.UploadActionReceiver
+import java.io.ByteArrayInputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -347,5 +352,48 @@ class TelefyCoreUnitTest {
         assertEquals("IDX_99", fetched.fileId)
         assertEquals(99L, fetched.messageId)
         assertEquals(expectedIndexJson, fetched.contentText)
+    }
+
+    @Test
+    fun zipArchive_compressAndExtractRoundTrip_deduplicatesNames() {
+        val fileA = File(tempDir, "notes.txt").apply { writeText("Hello Telefy A") }
+        val fileB = File(tempDir, "notes_copy.txt").apply { writeText("Hello Telefy B") }
+
+        val zipBytesOut = ByteArrayOutputStream()
+        val count = ZipArchiveManager.compressFilesToZip(
+            entries = listOf("notes.txt" to fileA, "notes.txt" to fileB),
+            outputStream = zipBytesOut
+        )
+        assertEquals(2, count)
+
+        val extractDir = File(tempDir, "extracted")
+        val res = ZipArchiveManager.extractZipToDirectory(
+            inputStream = ByteArrayInputStream(zipBytesOut.toByteArray()),
+            destDir = extractDir
+        )
+        assertEquals(2, res.extractedFiles.size)
+        val contents = res.extractedFiles.map { it.readText() }.toSet()
+        assertEquals(setOf("Hello Telefy A", "Hello Telefy B"), contents)
+        assertEquals(setOf("notes.txt", "notes_2.txt"), res.extractedFiles.map { it.name }.toSet())
+    }
+
+    @Test(expected = SecurityException::class)
+    fun zipArchive_blocksZipSlipTraversalPath() {
+        val maliciousZip = ByteArrayOutputStream()
+        ZipOutputStream(maliciousZip).use { zos ->
+            zos.putNextEntry(ZipEntry("../../evil.sh"))
+            zos.write("echo pwned".toByteArray())
+            zos.closeEntry()
+        }
+        val extractDir = File(tempDir, "safe_out")
+        ZipArchiveManager.extractZipToDirectory(
+            inputStream = ByteArrayInputStream(maliciousZip.toByteArray()),
+            destDir = extractDir
+        )
+    }
+
+    @Test
+    fun uploadActionReceiver_exposesStableCancelAction() {
+        assertEquals("com.example.ACTION_CANCEL_UPLOAD", UploadActionReceiver.ACTION_CANCEL_UPLOAD)
     }
 }

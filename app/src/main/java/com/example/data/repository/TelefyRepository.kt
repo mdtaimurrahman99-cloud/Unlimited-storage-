@@ -1938,7 +1938,9 @@ class TelefyRepository(
         var uploaded = 0
         var skipped = allScanned.size - candidates.size
         var failed = 0
-        val effectiveChunkBytes = settings.chunkSizeMb.toLong().coerceAtLeast(1L) * 1024L * 1024L
+        val customBaseUrl = settings.customBotApiUrl.ifBlank { null }
+        val requestedChunkBytes = settings.chunkSizeMb.toLong().coerceAtLeast(1L) * 1024L * 1024L
+        val effectiveChunkBytes = TelegramBotClient.clampChunkBytes(requestedChunkBytes, customBaseUrl)
 
         candidates.forEachIndexed { idx, doc ->
             onProgress(idx, candidates.size, doc.displayName)
@@ -1984,12 +1986,23 @@ class TelefyRepository(
             val actualSize = dest.length()
             val nowMs = System.currentTimeMillis()
             val createdMs = if (doc.lastModifiedMs > 0L) doc.lastModifiedMs else nowMs
+
+            // Generate lightweight thumbnail (leaves original file completely untouched)
+            var thumbLocalPath: String? = null
+            var thumbTgFileId: String? = null
+            if (doc.mimeType.startsWith("image/", ignoreCase = true)) {
+                val thumbDest = File(thumbsRootDir, "${fileId}_thumb.jpg")
+                TelegramBotClient.generateThumbnailFile(dest, thumbDest)?.let { thumb ->
+                    thumbLocalPath = thumb.absolutePath
+                }
+            }
+
             val chunkList = mutableListOf<ChunkEntity>()
             var firstTgId: String? = null
             var firstMsgId: Long? = null
             var allChunksUploaded = true
 
-            // Split only if larger than configured chunk size (e.g. >20 MB videos for Telegram Bot)
+            // Split only if larger than effective chunk cap (19 MB on standard Bot API)
             if (actualSize > effectiveChunkBytes) {
                 var partIdx = 0
                 val partBuf = ByteArray(64 * 1024)
@@ -2021,7 +2034,8 @@ class TelefyRepository(
                             sizeBytes = written,
                             localPath = partFile.absolutePath,
                             sha256 = computeFileSha256(partFile),
-                            isEncrypted = false
+                            isEncrypted = false,
+                            uploadStatus = "PENDING"
                         )
                         partIdx++
                         if (reachedEof) break
@@ -2036,40 +2050,75 @@ class TelefyRepository(
                     sizeBytes = actualSize,
                     localPath = dest.absolutePath,
                     sha256 = sha256,
-                    isEncrypted = false
+                    isEncrypted = false,
+                    uploadStatus = "PENDING"
                 )
             }
 
-            // Auto-upload directly to Telegram when configured
-            val finalChunks = if (settings.isTelegramConfigured) {
+            // Auto-upload directly to Telegram when configured & within network/data-limit constraints
+            val canUploadNow = settings.isTelegramConfigured && checkNetworkAllowance(settings, actualSize) == null
+            val finalChunks = if (canUploadNow) {
                 val updated = mutableListOf<ChunkEntity>()
                 for (chunk in chunkList) {
                     val partFile = chunk.localPath?.let { File(it) }?.takeIf { it.exists() }
                     if (partFile == null) {
                         allChunksUploaded = false
-                        updated += chunk
+                        updated += chunk.copy(uploadStatus = "FAILED", lastError = "Local chunk missing")
                         continue
                     }
                     val uploadName = if (chunkList.size > 1) "${doc.displayName}.part%03d".format(chunk.chunkIndex) else doc.displayName
+                    var retries = chunk.retryCount
+                    var lastErr: String? = null
                     val res = sendDocumentWithRetry(
                         botToken = settings.telegramBotToken,
                         chatId = settings.telegramChatId,
                         file = partFile,
                         uploadFileName = uploadName,
-                        caption = "Auto-Upload • ${doc.displayName}"
+                        caption = "Auto-Upload • ${doc.displayName}",
+                        baseUrl = customBaseUrl,
+                        onAttemptFailed = { attempt, error, _ ->
+                            retries = attempt
+                            lastErr = error
+                        }
                     )
                     if (res.ok && !res.fileId.isNullOrBlank()) {
+                        recordUploadDataIfMetered(partFile.length())
                         if (firstTgId == null) {
                             firstTgId = res.fileId
                             firstMsgId = res.messageId
                         }
                         updated += chunk.copy(
                             telegramFileId = res.fileId,
-                            telegramMessageId = res.messageId
+                            telegramMessageId = res.messageId,
+                            uploadStatus = "COMPLETED",
+                            retryCount = retries,
+                            lastError = null
                         )
                     } else {
                         allChunksUploaded = false
-                        updated += chunk
+                        updated += chunk.copy(
+                            uploadStatus = "FAILED",
+                            retryCount = retries,
+                            lastError = lastErr ?: res.error
+                        )
+                    }
+                }
+                if (thumbLocalPath != null && checkNetworkAllowance(settings, 128_000L) == null) {
+                    val tFile = File(thumbLocalPath!!)
+                    if (tFile.exists() && tFile.length() > 0L) {
+                        val tRes = sendDocumentWithRetry(
+                            botToken = settings.telegramBotToken,
+                            chatId = settings.telegramChatId,
+                            file = tFile,
+                            uploadFileName = "thumb_${fileId.take(8)}.jpg",
+                            caption = "Telefy Thumbnail • ${doc.displayName}",
+                            maxAttempts = 2,
+                            baseUrl = customBaseUrl
+                        )
+                        if (tRes.ok && !tRes.fileId.isNullOrBlank()) {
+                            thumbTgFileId = tRes.fileId
+                            recordUploadDataIfMetered(tFile.length())
+                        }
                     }
                 }
                 updated
@@ -2078,6 +2127,7 @@ class TelefyRepository(
                 chunkList
             }
 
+            val isCloudVerified = allChunksUploaded && firstTgId != null && finalChunks.all { !it.telegramFileId.isNullOrBlank() }
             val fileEntity = FileEntity(
                 id = fileId,
                 name = doc.displayName,
@@ -2094,9 +2144,12 @@ class TelefyRepository(
                 chunkSizeBytes = effectiveChunkBytes,
                 telegramFileId = firstTgId,
                 telegramMessageId = firstMsgId,
-                storageMode = if (allChunksUploaded && firstTgId != null) "TELEGRAM_SYNCED" else "LOCAL_FALLBACK",
+                storageMode = if (isCloudVerified) "TELEGRAM_SYNCED" else "LOCAL_FALLBACK",
                 sha256 = sha256,
                 caption = "Auto-imported from ${FolderWatcher.extractFolderDisplayName(doc.treeUriString)}",
+                thumbnailTelegramFileId = thumbTgFileId,
+                thumbnailLocalPath = thumbLocalPath,
+                isVerified = isCloudVerified,
                 createdAt = createdMs,
                 updatedAt = nowMs
             )
@@ -2107,7 +2160,7 @@ class TelefyRepository(
             existingSha256s.add(sha256)
             newSeenKeys.add(doc.dedupKey)
             imported++
-            if (allChunksUploaded && firstTgId != null) uploaded++
+            if (isCloudVerified) uploaded++
         }
 
         prefs.addSeenWatchedDocKeys(newSeenKeys)

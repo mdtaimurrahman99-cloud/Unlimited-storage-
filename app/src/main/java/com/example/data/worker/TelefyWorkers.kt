@@ -2,7 +2,10 @@ package com.example.data.worker
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -56,6 +59,16 @@ object TelefyNotificationHelper {
         indeterminate: Boolean = false
     ): ForegroundInfo {
         ensureChannel(context)
+        val cancelIntent = Intent(context, UploadActionReceiver::class.java).apply {
+            action = UploadActionReceiver.ACTION_CANCEL_UPLOAD
+        }
+        val cancelPendingIntent = PendingIntent.getBroadcast(
+            context,
+            notificationId,
+            cancelIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val notification = NotificationCompat.Builder(context, CHANNEL_SYNC_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(title)
@@ -64,6 +77,11 @@ object TelefyNotificationHelper {
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setProgress(max, progress, indeterminate)
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Cancel",
+                cancelPendingIntent
+            )
             .build()
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -71,6 +89,24 @@ object TelefyNotificationHelper {
         } else {
             ForegroundInfo(notificationId, notification)
         }
+    }
+}
+
+class UploadActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (intent?.action == ACTION_CANCEL_UPLOAD) {
+            val wm = WorkManager.getInstance(context.applicationContext)
+            wm.cancelUniqueWork(TelefyWorkScheduler.WORK_UPLOAD_SYNC_NOW)
+            wm.cancelUniqueWork(TelefyWorkScheduler.WORK_UPLOAD_SYNC_PERIODIC)
+            wm.cancelUniqueWork(TelefyWorkScheduler.WORK_DAILY_INDEX_BACKUP)
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            manager?.cancel(TelefyNotificationHelper.NOTIF_UPLOAD_ID)
+            manager?.cancel(TelefyNotificationHelper.NOTIF_INDEX_ID)
+        }
+    }
+
+    companion object {
+        const val ACTION_CANCEL_UPLOAD = "com.example.ACTION_CANCEL_UPLOAD"
     }
 }
 
@@ -185,9 +221,9 @@ class DailyIndexBackupWorker(
 }
 
 object TelefyWorkScheduler {
-    private const val WORK_UPLOAD_SYNC_NOW = "telefy_upload_sync_now"
-    private const val WORK_UPLOAD_SYNC_PERIODIC = "telefy_upload_sync_periodic"
-    private const val WORK_DAILY_INDEX_BACKUP = "telefy_daily_index_backup"
+    internal const val WORK_UPLOAD_SYNC_NOW = "telefy_upload_sync_now"
+    internal const val WORK_UPLOAD_SYNC_PERIODIC = "telefy_upload_sync_periodic"
+    internal const val WORK_DAILY_INDEX_BACKUP = "telefy_daily_index_backup"
 
     fun buildConstraints(settings: UserSettings): Constraints {
         return Constraints.Builder()

@@ -32,3 +32,8 @@
 
 # Coroutines
 -dontwarn kotlinx.coroutines.debug.**
+
+# Media3 & ML Kit Face Detection
+-dontwarn com.google.mlkit.**
+-dontwarn androidx.media3.**
+-keep class com.example.media.** { *; }

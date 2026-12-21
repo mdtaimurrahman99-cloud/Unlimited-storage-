@@ -2,10 +2,14 @@
     <string name="app_name">Telefy Cloud</string>
 
     <!-- Navigation -->
+    <string name="nav_home">হোম</string>
+    <string name="nav_files">ফাইল</string>
+    <string name="nav_cloud">ক্লাউড</string>
+    <string name="nav_tools">টুলস</string>
     <string name="nav_photos">ছবি</string>
     <string name="nav_collections">সংগ্রহ</string>
     <string name="nav_search">খুঁজুন</string>
-    <string name="nav_locked">লকড</string>
+    <string name="nav_locked">ভল্ট</string>
     <string name="nav_backup">ব্যাকআপ</string>
 
     <!-- Settings / Backup -->
