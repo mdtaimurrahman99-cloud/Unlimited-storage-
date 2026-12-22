@@ -65,6 +65,15 @@ import com.example.ui.utils.Formatters
 import com.example.ui.viewmodel.DriveFilter
 import com.example.ui.viewmodel.MainTab
 import com.example.ui.viewmodel.SubScreen
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.example.data.local.DeviceCategoryCounts
+import com.example.data.local.DeviceMediaStoreLoader
 import com.example.ui.viewmodel.TelefyUiState
 import com.example.ui.viewmodel.TelefyViewModel
 import java.util.Calendar
@@ -97,6 +106,7 @@ fun HomeScreen(
     onOpenPeople: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val glass = LocalLiquidGlass.current
     val greeting = remember {
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
@@ -107,9 +117,23 @@ fun HomeScreen(
         }
     }
     val deviceStorage = remember { readDeviceStorageStats() }
-    val audioCount = remember(state.allDriveFiles) {
+    var deviceCounts by remember { mutableStateOf(DeviceCategoryCounts()) }
+    var countRefreshTick by remember { mutableStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        countRefreshTick++
+    }
+    LaunchedEffect(countRefreshTick) {
+        deviceCounts = DeviceMediaStoreLoader.loadCategoryCounts(context)
+    }
+    val libraryAudioCount = remember(state.allDriveFiles) {
         state.allDriveFiles.count { it.category == FileCategory.AUDIO }
     }
+    val imagesCount = if (deviceCounts.images > 0) deviceCounts.images else state.photosCount
+    val videosCount = if (deviceCounts.videos > 0) deviceCounts.videos else state.videosCount
+    val audioCount = if (deviceCounts.audio > 0) deviceCounts.audio else libraryAudioCount
+    val docsCount = if (deviceCounts.docs > 0) deviceCounts.docs else state.docsCount
+    val appsCount = if (deviceCounts.apps > 0) deviceCounts.apps else state.appsCount
+    val archivesCount = if (deviceCounts.archives > 0) deviceCounts.archives else state.archivesCount
     val isConnected = state.settings.isTelegramConfigured
 
     LazyColumn(
@@ -388,7 +412,7 @@ fun HomeScreen(
                                     .background(PhotosGreen)
                             )
                             Text(
-                                text = "End-to-end encrypted · PIN",
+                                text = "End-to-end encrypted · PIN & Fingerprint",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -433,8 +457,8 @@ fun HomeScreen(
                         TelefyLibraryRow(
                             icon = Icons.Outlined.PhotoLibrary,
                             title = "Photos & videos",
-                            subtitle = if (state.allMediaFiles.isNotEmpty()) {
-                                "${state.allMediaFiles.size} items · On this phone"
+                            subtitle = if (imagesCount + videosCount > 0) {
+                                "${imagesCount + videosCount} items · On this phone"
                             } else {
                                 "On this phone"
                             },
@@ -507,14 +531,14 @@ fun HomeScreen(
                     DeviceCountPill(
                         dotColor = PhotosGreen,
                         label = "Images",
-                        count = state.photosCount,
-                        onClick = { viewModel.openSearchWithChip("Images") }
+                        count = imagesCount,
+                        onClick = { viewModel.selectTab(MainTab.GALLERY) }
                     )
                     DeviceCountPill(
                         dotColor = PhotosPurple,
                         label = "Videos",
-                        count = state.videosCount,
-                        onClick = { viewModel.openSearchWithChip("Videos") }
+                        count = videosCount,
+                        onClick = { viewModel.selectTab(MainTab.GALLERY) }
                     )
                     DeviceCountPill(
                         dotColor = TelefyBrown,
@@ -525,19 +549,19 @@ fun HomeScreen(
                     DeviceCountPill(
                         dotColor = PhotosBlue,
                         label = "Docs",
-                        count = state.docsCount,
+                        count = docsCount,
                         onClick = { viewModel.openSearchWithChip("Docs") }
                     )
                     DeviceCountPill(
                         dotColor = Color(0xFF0F766E),
                         label = "Apps",
-                        count = state.appsCount,
+                        count = appsCount,
                         onClick = { viewModel.openSearchWithChip("Apps") }
                     )
                     DeviceCountPill(
                         dotColor = Color(0xFF9333EA),
                         label = "Archives",
-                        count = state.archivesCount,
+                        count = archivesCount,
                         onClick = { viewModel.openSearchWithChip("Archives") }
                     )
                 }
