@@ -64,6 +64,7 @@ import com.example.ui.utils.FileCategory
 import com.example.ui.utils.Formatters
 import com.example.ui.viewmodel.DriveFilter
 import com.example.ui.viewmodel.MainTab
+import com.example.ui.viewmodel.SubScreen
 import com.example.ui.viewmodel.TelefyUiState
 import com.example.ui.viewmodel.TelefyViewModel
 import java.util.Calendar
@@ -149,7 +150,7 @@ fun HomeScreen(
                         .padding(3.dp)
                         .clip(CircleShape)
                         .background(TelefyCharcoalCard)
-                        .clickable { onOpenActivity() }
+                        .clickable { viewModel.openSubScreen(SubScreen.SETTINGS) }
                         .testTag("home_monogram_button"),
                     contentAlignment = Alignment.Center
                 ) {
@@ -507,25 +508,37 @@ fun HomeScreen(
                         dotColor = PhotosGreen,
                         label = "Images",
                         count = state.photosCount,
-                        onClick = { viewModel.openCollectionFilter(DriveFilter.IMAGES) }
+                        onClick = { viewModel.openSearchWithChip("Images") }
                     )
                     DeviceCountPill(
                         dotColor = PhotosPurple,
                         label = "Videos",
                         count = state.videosCount,
-                        onClick = { viewModel.openCollectionFilter(DriveFilter.VIDEOS) }
+                        onClick = { viewModel.openSearchWithChip("Videos") }
                     )
                     DeviceCountPill(
                         dotColor = TelefyBrown,
                         label = "Audio",
                         count = audioCount,
-                        onClick = { viewModel.openCollectionFilter(DriveFilter.AUDIO) }
+                        onClick = { viewModel.openSearchWithChip("Audio") }
                     )
                     DeviceCountPill(
                         dotColor = PhotosBlue,
                         label = "Docs",
                         count = state.docsCount,
-                        onClick = { viewModel.openCollectionFilter(DriveFilter.DOCS) }
+                        onClick = { viewModel.openSearchWithChip("Docs") }
+                    )
+                    DeviceCountPill(
+                        dotColor = Color(0xFF0F766E),
+                        label = "Apps",
+                        count = state.appsCount,
+                        onClick = { viewModel.openSearchWithChip("Apps") }
+                    )
+                    DeviceCountPill(
+                        dotColor = Color(0xFF9333EA),
+                        label = "Archives",
+                        count = state.archivesCount,
+                        onClick = { viewModel.openSearchWithChip("Archives") }
                     )
                 }
             }

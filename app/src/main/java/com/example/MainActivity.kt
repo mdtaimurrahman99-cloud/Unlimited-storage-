@@ -111,6 +111,21 @@ import com.example.ui.theme.LocalLiquidGlass
 import com.example.ui.theme.PhotosGreen
 import com.example.ui.theme.TelefyCloudTheme
 import com.example.ui.theme.TelefyInk
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.ui.text.style.TextAlign
+import com.example.ui.screens.CloudHubScreen
+import com.example.ui.screens.ConnectTelegramScreen
+import com.example.ui.screens.DuplicatesScreen
+import com.example.ui.screens.FullSettingsScreen
+import com.example.ui.screens.HiddenFilesScreen
+import com.example.ui.screens.InstalledAppsScreen
+import com.example.ui.screens.RecycleBinScreen
+import com.example.ui.theme.LocalAnimationsEnabled
+import com.example.ui.viewmodel.SubScreen
 import com.example.ui.viewmodel.DisplayFile
 import com.example.ui.viewmodel.MainTab
 import com.example.ui.viewmodel.TelefyUiState
@@ -158,8 +173,20 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
+            val resolvedDark = when (state.settings.themeMode) {
+                "DARK" -> true
+                "LIGHT" -> false
+                "SYSTEM" -> isSystemInDarkTheme()
+                else -> state.settings.isDarkTheme
+            }
+
             CompositionLocalProvider(LocalContext provides localizedContext) {
-                TelefyCloudTheme(darkTheme = state.settings.isDarkTheme) {
+                TelefyCloudTheme(
+                    darkTheme = resolvedDark,
+                    themeStyle = state.settings.themeStyle,
+                    dynamicColors = state.settings.dynamicColors,
+                    animationsEnabled = state.settings.animationsEnabled
+                ) {
                     TelefyRootApp(
                         state = state,
                         viewModel = viewModel
@@ -210,10 +237,12 @@ fun TelefyRootApp(
     }
 
     BackHandler(
-        enabled = state.isGalleryMultiSelectActive ||
-            state.isMultiSelectActive ||
-            (state.currentTab == MainTab.DRIVE && (state.currentFolderId != null || state.driveFilter != com.example.ui.viewmodel.DriveFilter.ALL)) ||
-            state.currentTab != MainTab.HOME
+        enabled = state.currentSubScreen == SubScreen.NONE && (
+            state.isGalleryMultiSelectActive ||
+                state.isMultiSelectActive ||
+                (state.currentTab == MainTab.DRIVE && (state.currentFolderId != null || state.driveFilter != com.example.ui.viewmodel.DriveFilter.ALL)) ||
+                state.currentTab != MainTab.HOME
+            )
     ) {
         if (!viewModel.navigateUpOneFolder()) {
             viewModel.selectTab(MainTab.HOME)
@@ -406,22 +435,14 @@ fun TelefyRootApp(
                                 onExportVaultFile = launchExportFile,
                                 modifier = Modifier.statusBarsPadding()
                             )
-                            MainTab.SETTINGS -> SettingsScreen(
+                            MainTab.SETTINGS -> CloudHubScreen(
                                 state = state,
                                 viewModel = viewModel,
-                                onAddWatchedFolder = { watchFolderLauncher.launch(null) },
                                 onPickGalleryMedia = {
                                     galleryPickerLauncher.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                                     )
-                                },
-                                onExportIndexJson = {
-                                    exportIndexLauncher.launch("telefy_backup_index_${System.currentTimeMillis()}.json")
-                                },
-                                onImportIndexJson = {
-                                    importIndexLauncher.launch(arrayOf("application/json", "*/*"))
-                                },
-                                onExportLogs = launchExportLogs
+                                }
                             )
                         }
 
@@ -441,6 +462,59 @@ fun TelefyRootApp(
                         }
                     }
                 }
+            }
+
+            // Dedicated full-screen overlays for Settings, Connect Telegram, Duplicates, Recycle bin, Hidden files & Apps
+            if (state.currentSubScreen != SubScreen.NONE) {
+                LiquidGlassBackdrop {
+                    when (state.currentSubScreen) {
+                        SubScreen.SETTINGS -> FullSettingsScreen(
+                            state = state,
+                            viewModel = viewModel,
+                            onBack = viewModel::closeSubScreen,
+                            onAddWatchedFolder = { watchFolderLauncher.launch(null) },
+                            onExportIndexJson = {
+                                exportIndexLauncher.launch("telefy_backup_index_${System.currentTimeMillis()}.json")
+                            },
+                            onImportIndexJson = {
+                                importIndexLauncher.launch(arrayOf("application/json", "*/*"))
+                            },
+                            onExportLogs = launchExportLogs
+                        )
+                        SubScreen.CONNECT_TELEGRAM -> ConnectTelegramScreen(
+                            state = state,
+                            viewModel = viewModel,
+                            onBack = viewModel::closeSubScreen
+                        )
+                        SubScreen.DUPLICATES -> DuplicatesScreen(
+                            state = state,
+                            viewModel = viewModel,
+                            onBack = viewModel::closeSubScreen
+                        )
+                        SubScreen.RECYCLE_BIN -> RecycleBinScreen(
+                            state = state,
+                            viewModel = viewModel,
+                            onBack = viewModel::closeSubScreen
+                        )
+                        SubScreen.HIDDEN_FILES -> HiddenFilesScreen(
+                            state = state,
+                            viewModel = viewModel,
+                            onBack = viewModel::closeSubScreen
+                        )
+                        SubScreen.APPS -> InstalledAppsScreen(
+                            onBack = viewModel::closeSubScreen,
+                            onShowMessage = viewModel::showMessage
+                        )
+                        SubScreen.NONE -> Unit
+                    }
+                }
+            }
+
+            // App Lock Biometric Gate
+            if (state.settings.appLockEnabled && !state.isAppUnlocked) {
+                AppLockOverlay(
+                    onUnlocked = viewModel::unlockApp
+                )
             }
         }
     }
@@ -701,4 +775,103 @@ private fun TabNavIcon(
     selected: Boolean
 ) {
     Icon(tabIcon(tab, selected), contentDescription = label, modifier = Modifier.size(22.dp))
+}
+
+@Composable
+private fun AppLockOverlay(
+    onUnlocked: () -> Unit
+) {
+    val context = LocalContext.current
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val triggerPrompt: () -> Unit = remember(context) {
+        {
+            val activity = context as? FragmentActivity
+            if (activity == null) {
+                onUnlocked()
+            } else {
+                val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                val mgr = BiometricManager.from(activity)
+                if (mgr.canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
+                    onUnlocked()
+                } else {
+                    val prompt = BiometricPrompt(
+                        activity,
+                        ContextCompat.getMainExecutor(activity),
+                        object : BiometricPrompt.AuthenticationCallback() {
+                            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                                errorMsg = null
+                                onUnlocked()
+                            }
+
+                            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                                errorMsg = errString.toString()
+                            }
+                        }
+                    )
+                    val info = BiometricPrompt.PromptInfo.Builder()
+                        .setTitle("Unlock Telefy")
+                        .setSubtitle("Verify your identity to access your files")
+                        .setAllowedAuthenticators(authenticators)
+                        .build()
+                    prompt.authenticate(info)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) { triggerPrompt() }
+
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(32.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    contentColor = MaterialTheme.colorScheme.background,
+                    modifier = Modifier.size(72.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.Lock,
+                            contentDescription = "App locked",
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = "Telefy is locked",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = errorMsg ?: "Use fingerprint, face, or device PIN to continue.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Button(
+                    onClick = triggerPrompt,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .height(50.dp)
+                        .testTag("app_lock_unlock_button")
+                ) {
+                    Text("Unlock")
+                }
+            }
+        }
+    }
 }

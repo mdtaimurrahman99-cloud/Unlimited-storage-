@@ -1448,6 +1448,41 @@ class TelefyRepository(
         log("Trash Emptied", "Removed ${trashedFiles.size} file(s) and ${trashedFolders.size} folder(s)", "WARN")
     }
 
+    suspend fun restoreAllTrash(): Int = withContext(Dispatchers.IO) {
+        val trashedFiles = dao.getAllFilesOnce().filter { it.isTrashed }
+        val trashedFolders = dao.getAllFoldersOnce().filter { it.isTrashed }
+        if (trashedFiles.isNotEmpty()) restoreFiles(trashedFiles)
+        if (trashedFolders.isNotEmpty()) restoreFolders(trashedFolders)
+        val total = trashedFiles.size + trashedFolders.size
+        if (total > 0) {
+            log("Trash Restored", "Restored $total item(s) from Recycle bin.", "SUCCESS")
+        }
+        total
+    }
+
+    suspend fun computePreviewCacheBytes(): Long = withContext(Dispatchers.IO) {
+        if (!previewCacheDir.exists()) return@withContext 0L
+        previewCacheDir.walkTopDown()
+            .filter { it.isFile }
+            .sumOf { it.length() }
+    }
+
+    suspend fun clearPreviewCache(): Long = withContext(Dispatchers.IO) {
+        var cleared = 0L
+        if (previewCacheDir.exists()) {
+            previewCacheDir.walkTopDown()
+                .filter { it.isFile }
+                .forEach { f ->
+                    val len = f.length()
+                    if (f.delete()) cleared += len
+                }
+        }
+        if (cleared > 0L) {
+            log("Download Cache Cleared", "Cleared ${Formatters.formatBytes(cleared)} from local preview cache.", "INFO")
+        }
+        cleared
+    }
+
     // Telegram & Backup Index
     suspend fun testTelegramConnection(
         token: String,
@@ -1656,6 +1691,16 @@ class TelefyRepository(
 
     // Preferences & Vault Key
     suspend fun setDarkTheme(enabled: Boolean) = prefs.setDarkTheme(enabled)
+    suspend fun setThemeStyle(style: String) = prefs.setThemeStyle(style)
+    suspend fun setThemeMode(mode: String) = prefs.setThemeMode(mode)
+    suspend fun setDynamicColors(enabled: Boolean) = prefs.setDynamicColors(enabled)
+    suspend fun setAnimationsEnabled(enabled: Boolean) = prefs.setAnimationsEnabled(enabled)
+    suspend fun setShowFoldersFirst(enabled: Boolean) = prefs.setShowFoldersFirst(enabled)
+    suspend fun setShowHiddenFiles(enabled: Boolean) = prefs.setShowHiddenFiles(enabled)
+    suspend fun setShowFileExtensions(enabled: Boolean) = prefs.setShowFileExtensions(enabled)
+    suspend fun setUseRecycleBin(enabled: Boolean) = prefs.setUseRecycleBin(enabled)
+    suspend fun setConfirmBeforeDelete(enabled: Boolean) = prefs.setConfirmBeforeDelete(enabled)
+    suspend fun setAppLockEnabled(enabled: Boolean) = prefs.setAppLockEnabled(enabled)
     suspend fun setChunkSizeMb(mb: Int) = prefs.setChunkSizeMb(mb)
     suspend fun setTelegramCredentials(token: String, chatId: String, customBaseUrl: String? = null) {
         prefs.setTelegramCredentials(token, chatId, customBaseUrl)

@@ -22,8 +22,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -212,78 +214,58 @@ fun FolderCardItem(
             .testTag("folder_card_${folder.id}")
     ) {
         if (isGrid) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(
+                            if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(accent.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Folder,
+                        contentDescription = "Folder ${folder.name}",
+                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(30.dp)
+                    )
+                    if (isSelected) {
                         Icon(
-                            imageVector = Icons.Rounded.Folder,
-                            contentDescription = "Folder ${folder.name}",
-                            tint = accent,
-                            modifier = Modifier.size(24.dp)
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = "Selected",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(4.dp)
+                                .size(18.dp)
+                        )
+                    } else if (folder.isStarred) {
+                        Icon(
+                            imageVector = Icons.Rounded.Star,
+                            contentDescription = "Starred",
+                            tint = Color(0xFFFBBF24),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(5.dp)
+                                .size(14.dp)
                         )
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (isSelected) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = "Selected",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        } else {
-                            if (folder.isStarred) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Star,
-                                    contentDescription = "Starred",
-                                    tint = Color(0xFFFBBF24),
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                            Box {
-                                IconButton(onClick = { menuExpanded = true }) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MoreVert,
-                                        contentDescription = "Folder options",
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                                FolderMenu(
-                                    expanded = menuExpanded,
-                                    isStarred = folder.isStarred,
-                                    isTrashView = isTrashView,
-                                    onDismiss = { menuExpanded = false },
-                                    onRename = onRename,
-                                    onToggleStar = onToggleStar,
-                                    onMove = onMove,
-                                    onTrashOrRestore = onTrashOrRestore,
-                                    onDeletePermanently = onDeletePermanently
-                                )
-                            }
-                        }
-                    }
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
                     text = folder.name,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = Formatters.formatShortDate(folder.updatedAt),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         } else {
@@ -416,10 +398,12 @@ fun FileCardItem(
     onMoveToVault: () -> Unit,
     onExport: () -> Unit,
     onTrashOrRestore: () -> Unit,
-    onDeletePermanently: () -> Unit
+    onDeletePermanently: () -> Unit,
+    showFileExtensions: Boolean = true
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val (icon, tint) = categoryVisual(file.category)
+    val shownName = Formatters.formatDisplayFileName(file.displayName, showFileExtensions)
     val shape = RoundedCornerShape(22.dp)
 
     Box(
@@ -505,7 +489,7 @@ fun FileCardItem(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = file.displayName,
+                            text = shownName,
                             style = MaterialTheme.typography.titleSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -559,27 +543,33 @@ fun FileCardItem(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(tint.copy(alpha = 0.14f)),
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center
                 ) {
                     if (thumbnailFile != null && file.category == FileCategory.IMAGE && !file.entity.isEncrypted) {
                         AsyncImage(
                             model = thumbnailFile,
-                            contentDescription = file.displayName,
+                            contentDescription = shownName,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.matchParentSize()
                         )
                     } else {
-                        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = file.displayName,
+                        text = shownName,
                         style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Normal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -589,7 +579,7 @@ fun FileCardItem(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = Formatters.formatBytes(file.entity.sizeBytes),
+                            text = "${Formatters.formatBytes(file.entity.sizeBytes)} • ${Formatters.formatShortDate(file.entity.updatedAt)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -734,9 +724,109 @@ fun categoryVisual(category: FileCategory): Pair<ImageVector, Color> {
         FileCategory.AUDIO -> Icons.Rounded.AudioFile to Color(0xFF34D399)
         FileCategory.PDF -> Icons.Rounded.PictureAsPdf to Color(0xFFF87171)
         FileCategory.TEXT -> Icons.Rounded.Code to Color(0xFFFBBF24)
+        FileCategory.APP -> Icons.Outlined.PhoneAndroid to Color(0xFF0F766E)
         FileCategory.ARCHIVE -> Icons.Rounded.Archive to Color(0xFFA78BFA)
         FileCategory.OTHER -> Icons.AutoMirrored.Filled.InsertDriveFile to Color(0xFF94A3B8)
     }
+}
+
+@Composable
+fun SubScreenTopBar(
+    title: String,
+    subtitle: String? = null,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    trailingAction: @Composable (() -> Unit)? = null
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            onClick = onBack,
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.onSurface,
+            contentColor = MaterialTheme.colorScheme.surface,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("subscreen_back_button")
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(1.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (trailingAction != null) {
+            Spacer(Modifier.width(8.dp))
+            trailingAction()
+        }
+    }
+}
+
+@Composable
+fun ConfirmDeleteDialog(
+    title: String,
+    message: String,
+    confirmLabel: String = "Delete",
+    isDestructive: Boolean = true,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
+        text = { Text(message, style = MaterialTheme.typography.bodyMedium) },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onDismiss()
+                    onConfirm()
+                },
+                colors = if (isDestructive) {
+                    androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                } else {
+                    androidx.compose.material3.ButtonDefaults.buttonColors()
+                },
+                modifier = Modifier.testTag("confirm_delete_button")
+            ) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @Composable

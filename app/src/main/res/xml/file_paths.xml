@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="previews" path="previews/" />
+    <cache-path name="shared_apks" path="shared_apks/" />
     <files-path name="chunks" path="chunks/" />
+    <external-path name="external_files" path="." />
 </paths>

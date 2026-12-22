@@ -4,10 +4,14 @@ import com.example.data.backup.IndexBackupManager
 import com.example.data.backup.ZipArchiveManager
 import com.example.data.crypto.VaultCryptoManager
 import com.example.data.local.ChunkEntity
+import com.example.data.local.DeviceFileItem
+import com.example.data.local.DeviceStorageBrowser
 import com.example.data.local.FileEntity
 import com.example.data.local.FolderEntity
 import com.example.data.telegram.TelegramBotClient
 import com.example.data.worker.UploadActionReceiver
+import com.example.ui.utils.FileCategory
+import com.example.ui.utils.Formatters
 import java.io.ByteArrayInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -395,5 +399,56 @@ class TelefyCoreUnitTest {
     @Test
     fun uploadActionReceiver_exposesStableCancelAction() {
         assertEquals("com.example.ACTION_CANCEL_UPLOAD", UploadActionReceiver.ACTION_CANCEL_UPLOAD)
+    }
+
+    @Test
+    fun formatters_handlesExtensionsTrashCountdownAndApkCategory() {
+        assertEquals("photo.jpg", Formatters.formatDisplayFileName("photo.jpg", showExtensions = true))
+        assertEquals("photo", Formatters.formatDisplayFileName("photo.jpg", showExtensions = false))
+        assertEquals(".nomedia", Formatters.formatDisplayFileName(".nomedia", showExtensions = false))
+
+        assertEquals(FileCategory.APP, Formatters.classifyMime("application/vnd.android.package-archive", "app.apk"))
+        assertEquals(FileCategory.APP, Formatters.classifyMime("application/octet-stream", "Telefy.APK"))
+
+        val now = System.currentTimeMillis()
+        val fiveDaysAgo = now - (5L * 24L * 60L * 60L * 1000L)
+        assertEquals(25, Formatters.trashDaysRemaining(fiveDaysAgo, retentionDays = 30))
+        assertEquals(30, Formatters.trashDaysRemaining(now, retentionDays = 30))
+        assertEquals(0, Formatters.trashDaysRemaining(now - (45L * 24L * 60L * 60L * 1000L), retentionDays = 30))
+    }
+
+    @Test
+    fun deviceStorageBrowser_sortsAndFiltersHiddenItems() {
+        val sample = listOf(
+            DeviceFileItem(File("/a.txt"), "zebra.txt", "/zebra.txt", false, 500L, 100L, "text/plain", FileCategory.TEXT),
+            DeviceFileItem(File("/m"), "Music", "/Music", true, 0L, 300L, "resource/folder", FileCategory.OTHER),
+            DeviceFileItem(File("/d"), "Documents", "/Documents", true, 0L, 200L, "resource/folder", FileCategory.OTHER),
+            DeviceFileItem(File("/b.jpg"), "alpha.jpg", "/alpha.jpg", false, 2000L, 400L, "image/jpeg", FileCategory.IMAGE)
+        )
+
+        val foldersFirstNameAsc = DeviceStorageBrowser.sortDeviceItems(sample, "NAME", sortAsc = true, showFoldersFirst = true)
+        assertEquals(listOf("Documents", "Music", "alpha.jpg", "zebra.txt"), foldersFirstNameAsc.map { it.name })
+
+        val mixedNameAsc = DeviceStorageBrowser.sortDeviceItems(sample, "NAME", sortAsc = true, showFoldersFirst = false)
+        assertEquals(listOf("alpha.jpg", "Documents", "Music", "zebra.txt"), mixedNameAsc.map { it.name })
+
+        val bySizeDesc = DeviceStorageBrowser.sortDeviceItems(sample, "SIZE", sortAsc = false, showFoldersFirst = false)
+        assertEquals("alpha.jpg", bySizeDesc.first().name)
+
+        // Verify listDirectory respects showHidden
+        val testFolder = File(tempDir, "storage_root").apply { mkdirs() }
+        File(testFolder, ".secret").writeText("hidden")
+        File(testFolder, "Pictures").mkdirs()
+        File(testFolder, "note.txt").writeText("hello")
+
+        val withoutHidden = runBlocking {
+            DeviceStorageBrowser.listDirectory(testFolder, showHidden = false, sortBy = "NAME", sortAsc = true, showFoldersFirst = true)
+        }
+        assertEquals(listOf("Pictures", "note.txt"), withoutHidden.map { it.name })
+
+        val withHidden = runBlocking {
+            DeviceStorageBrowser.listDirectory(testFolder, showHidden = true, sortBy = "NAME", sortAsc = true, showFoldersFirst = true)
+        }
+        assertEquals(listOf("Pictures", ".secret", "note.txt"), withHidden.map { it.name })
     }
 }

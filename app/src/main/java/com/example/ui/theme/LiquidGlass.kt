@@ -25,12 +25,14 @@ fun LiquidGlassBackdrop(
     content: @Composable BoxScope.() -> Unit
 ) {
     val glass = LocalLiquidGlass.current
-    val brush = if (glass.isDark) {
-        Brush.verticalGradient(
+    val brush = when {
+        glass.isDark -> Brush.verticalGradient(
             colors = listOf(Color(0xFF11151C), Color(0xFF0B0E13))
         )
-    } else {
-        Brush.verticalGradient(
+        glass.themeStyle == "PAPER" -> Brush.verticalGradient(
+            colors = listOf(PaperTop, PaperBackground, PaperBottom)
+        )
+        else -> Brush.verticalGradient(
             colors = listOf(LightFrostTop, Color(0xFFE7EDF3), LightFrostBottom)
         )
     }

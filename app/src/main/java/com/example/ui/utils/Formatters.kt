@@ -15,6 +15,7 @@ enum class FileCategory {
     AUDIO,
     PDF,
     TEXT,
+    APP,
     ARCHIVE,
     OTHER
 }
@@ -84,14 +85,41 @@ object Formatters {
                     "txt", "md", "json", "xml", "csv", "log", "kt", "java",
                     "ts", "tsx", "js", "py", "html", "css", "yaml", "yml", "sh", "sql"
                 ) -> FileCategory.TEXT
-            ext in setOf("zip", "rar", "7z", "tar", "gz", "apk") ||
+            ext == "apk" || lowerMime == "application/vnd.android.package-archive" ->
+                FileCategory.APP
+            ext in setOf("zip", "rar", "7z", "tar", "gz") ||
                 lowerMime.contains("zip") || lowerMime.contains("archive") ->
                 FileCategory.ARCHIVE
             else -> FileCategory.OTHER
         }
     }
 
+    fun formatDisplayFileName(name: String, showExtensions: Boolean): String {
+        if (showExtensions) return name
+        if (name.startsWith('.') && name.indexOf('.', 1) == -1) return name
+        val dot = name.lastIndexOf('.')
+        return if (dot > 0) name.substring(0, dot) else name
+    }
+
+    fun trashDaysRemaining(trashedTimestampMs: Long, retentionDays: Int = 30): Int {
+        val elapsedMs = (System.currentTimeMillis() - trashedTimestampMs).coerceAtLeast(0L)
+        val elapsedDays = (elapsedMs / (24L * 60L * 60L * 1000L)).toInt()
+        return (retentionDays - elapsedDays).coerceIn(0, retentionDays)
+    }
+
     fun queryUriMeta(context: Context, uri: Uri): Triple<String, Long, String> {
+        if (uri.scheme == "file") {
+            val filePath = uri.path
+            if (!filePath.isNullOrBlank()) {
+                val file = java.io.File(filePath)
+                val name = file.name.ifBlank { "file_${System.currentTimeMillis()}" }
+                val size = if (file.exists()) file.length() else -1L
+                val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+                val detectedMime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                    ?: "application/octet-stream"
+                return Triple(name, size, detectedMime)
+            }
+        }
         var name = "file_${System.currentTimeMillis()}"
         var size = -1L
         context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->

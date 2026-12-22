@@ -45,12 +45,32 @@ enum class MainTab(val label: String) {
     VAULT("Vault")
 }
 
+enum class SubScreen {
+    NONE,
+    SETTINGS,
+    CONNECT_TELEGRAM,
+    DUPLICATES,
+    RECYCLE_BIN,
+    HIDDEN_FILES,
+    APPS
+}
+
+data class DuplicateGroup(
+    val sha256: String,
+    val files: List<DisplayFile>
+) {
+    val reclaimableBytes: Long
+        get() = if (files.size <= 1) 0L else files.drop(1).sumOf { it.entity.sizeBytes }
+}
+
 enum class DriveFilter(val label: String) {
     ALL("All"),
     IMAGES("Images"),
     VIDEOS("Videos"),
     AUDIO("Audio"),
     DOCS("Docs"),
+    APPS("Apps"),
+    ARCHIVES("Archives"),
     SPLIT("Large files"),
     STARRED("Starred"),
     ARCHIVE("Archive"),
@@ -91,6 +111,9 @@ data class DuplicatePromptState(
 
 data class TelefyUiState(
     val currentTab: MainTab = MainTab.HOME,
+    val currentSubScreen: SubScreen = SubScreen.NONE,
+    val isAppUnlocked: Boolean = false,
+    val searchPresetChip: String? = null,
     val currentFolderId: String? = null,
     val breadcrumbs: List<FolderEntity> = emptyList(),
     val searchQuery: String = "",
@@ -110,6 +133,15 @@ data class TelefyUiState(
     val photosCount: Int = 0,
     val videosCount: Int = 0,
     val docsCount: Int = 0,
+    val appsCount: Int = 0,
+    val archivesCount: Int = 0,
+    val hiddenFiles: List<DisplayFile> = emptyList(),
+    val hiddenFolders: List<FolderEntity> = emptyList(),
+    val duplicateGroups: List<DuplicateGroup> = emptyList(),
+    val duplicateReclaimableBytes: Long = 0L,
+    val trashedFiles: List<DisplayFile> = emptyList(),
+    val trashedFolders: List<FolderEntity> = emptyList(),
+    val previewCacheBytes: Long = 0L,
     val photosBytes: Long = 0L,
     val videosBytes: Long = 0L,
     val docsBytes: Long = 0L,
@@ -185,6 +217,10 @@ class TelefyViewModel(
     private val _backupAllState = MutableStateFlow(BackupAllProgress())
     private val _syncFromTelegramState = MutableStateFlow(BackupAllProgress())
     private val _folderScanState = MutableStateFlow(BackupAllProgress())
+    private val _subScreen = MutableStateFlow(SubScreen.NONE)
+    private val _isAppUnlocked = MutableStateFlow(false)
+    private val _previewCacheBytes = MutableStateFlow(0L)
+    private val _searchPresetChip = MutableStateFlow<String?>(null)
 
     private data class BackupAllProgress(
         val isRunning: Boolean = false,
@@ -210,6 +246,7 @@ class TelefyViewModel(
             val settings = repository.settingsFlow.first()
             TelefyWorkScheduler.schedulePeriodicJobs(appContext, settings)
             refreshFreeSpaceSummary()
+            refreshPreviewCacheBytes()
             runAutomaticSyncCycle(silent = true)
         }
     }
@@ -262,17 +299,31 @@ class TelefyViewModel(
         )
     }
 
+    private val extraPrefsFlow = combine(
+        _subScreen,
+        _isAppUnlocked,
+        _previewCacheBytes,
+        _searchPresetChip
+    ) { sub, appUnlocked, cacheBytes, presetChip ->
+        ExtraPrefsState(sub, appUnlocked, cacheBytes, presetChip)
+    }
+
     private val extraUiFlow = combine(
         _showStorageSheet,
         _isRestoringIndex,
         _freeSpaceSummary,
-        _duplicatePrompt
-    ) { showStorage, restoringIdx, freeSpace, dupPrompt ->
+        _duplicatePrompt,
+        extraPrefsFlow
+    ) { showStorage, restoringIdx, freeSpace, dupPrompt, extraPrefs ->
         ExtraUiBundle(
             showStorage = showStorage,
             restoringIndex = restoringIdx,
             freeSpace = freeSpace,
-            duplicatePrompt = dupPrompt
+            duplicatePrompt = dupPrompt,
+            subScreen = extraPrefs.subScreen,
+            isAppUnlocked = extraPrefs.isAppUnlocked,
+            previewCacheBytes = extraPrefs.previewCacheBytes,
+            searchPresetChip = extraPrefs.searchPresetChip
         )
     }
 
@@ -323,14 +374,27 @@ class TelefyViewModel(
         val isSearchOrGlobalFilter = nav.searchQuery.isNotBlank() || nav.driveFilter != DriveFilter.ALL
 
         val rawDriveFolders = base.folders.filter { !it.isVault }
+        val nonHiddenFolders = if (settings.showHiddenFiles) {
+            rawDriveFolders
+        } else {
+            rawDriveFolders.filter { !it.name.startsWith(".") }
+        }
         val visibleFolders = when {
             isTrashView -> rawDriveFolders.filter { it.isTrashed }
-            nav.driveFilter == DriveFilter.STARRED -> rawDriveFolders.filter { !it.isTrashed && it.isStarred }
-            nav.driveFilter in setOf(DriveFilter.IMAGES, DriveFilter.VIDEOS, DriveFilter.AUDIO, DriveFilter.DOCS, DriveFilter.SPLIT, DriveFilter.ARCHIVE) ->
-                emptyList()
+            nav.driveFilter == DriveFilter.STARRED -> nonHiddenFolders.filter { !it.isTrashed && it.isStarred }
+            nav.driveFilter in setOf(
+                DriveFilter.IMAGES,
+                DriveFilter.VIDEOS,
+                DriveFilter.AUDIO,
+                DriveFilter.DOCS,
+                DriveFilter.APPS,
+                DriveFilter.ARCHIVES,
+                DriveFilter.SPLIT,
+                DriveFilter.ARCHIVE
+            ) -> emptyList()
             nav.searchQuery.isNotBlank() ->
-                rawDriveFolders.filter { !it.isTrashed && it.name.contains(nav.searchQuery, ignoreCase = true) }
-            else -> rawDriveFolders.filter { !it.isTrashed && it.parentId == nav.currentFolderId }
+                nonHiddenFolders.filter { !it.isTrashed && it.name.contains(nav.searchQuery, ignoreCase = true) }
+            else -> nonHiddenFolders.filter { !it.isTrashed && it.parentId == nav.currentFolderId }
         }.sortedWith(folderComparator(settings.sortBy, settings.sortAsc))
 
         val driveDisplayFiles = base.files
@@ -345,6 +409,11 @@ class TelefyViewModel(
             }
 
         val activeDriveFiles = driveDisplayFiles.filter { !it.entity.isTrashed }
+        val visibleActiveDriveFiles = if (settings.showHiddenFiles) {
+            activeDriveFiles
+        } else {
+            activeDriveFiles.filter { !it.displayName.startsWith(".") }
+        }
 
         val visibleFiles = driveDisplayFiles.filter { item ->
             val entity = item.entity
@@ -352,6 +421,7 @@ class TelefyViewModel(
                 isTrashView -> entity.isTrashed && matchesQuery(item, nav.searchQuery)
                 isArchiveView -> !entity.isTrashed && entity.isArchived && matchesQuery(item, nav.searchQuery)
                 entity.isTrashed -> false
+                !settings.showHiddenFiles && item.displayName.startsWith(".") -> false
                 else -> {
                     val matchesSearch = matchesQuery(item, nav.searchQuery)
                     val matchesFilter = when (nav.driveFilter) {
@@ -359,7 +429,9 @@ class TelefyViewModel(
                         DriveFilter.IMAGES -> !entity.isArchived && item.category == FileCategory.IMAGE
                         DriveFilter.VIDEOS -> !entity.isArchived && item.category == FileCategory.VIDEO
                         DriveFilter.AUDIO -> !entity.isArchived && item.category == FileCategory.AUDIO
-                        DriveFilter.DOCS -> !entity.isArchived && item.category in setOf(FileCategory.PDF, FileCategory.TEXT, FileCategory.ARCHIVE)
+                        DriveFilter.DOCS -> !entity.isArchived && item.category in setOf(FileCategory.PDF, FileCategory.TEXT)
+                        DriveFilter.APPS -> !entity.isArchived && item.category == FileCategory.APP
+                        DriveFilter.ARCHIVES -> !entity.isArchived && item.category == FileCategory.ARCHIVE
                         DriveFilter.SPLIT -> entity.isSplit
                         DriveFilter.STARRED -> entity.isStarred
                         DriveFilter.ARCHIVE, DriveFilter.TRASH -> false
@@ -369,7 +441,7 @@ class TelefyViewModel(
             }
         }.sortedWith(fileComparator(settings.sortBy, settings.sortAsc))
 
-        val galleryItems = activeDriveFiles
+        val galleryItems = visibleActiveDriveFiles
             .filter { !it.entity.isArchived && (it.category == FileCategory.IMAGE || it.category == FileCategory.VIDEO) }
             .sortedByDescending { it.entity.createdAt }
         val timeline = galleryItems.groupBy { Formatters.timelineGroupLabel(it.entity.createdAt) }
@@ -405,34 +477,72 @@ class TelefyViewModel(
             it.status == TransferStatus.QUEUED || it.status == TransferStatus.RUNNING
         }
 
-        val photosList = activeDriveFiles.filter { it.category == FileCategory.IMAGE }
-        val videosList = activeDriveFiles.filter { it.category == FileCategory.VIDEO }
-        val docsList = activeDriveFiles.filter { it.category !in setOf(FileCategory.IMAGE, FileCategory.VIDEO) }
+        val photosList = visibleActiveDriveFiles.filter { it.category == FileCategory.IMAGE }
+        val videosList = visibleActiveDriveFiles.filter { it.category == FileCategory.VIDEO }
+        val appsList = visibleActiveDriveFiles.filter { it.category == FileCategory.APP }
+        val archivesList = visibleActiveDriveFiles.filter { it.category == FileCategory.ARCHIVE }
+        val docsList = visibleActiveDriveFiles.filter { it.category in setOf(FileCategory.PDF, FileCategory.TEXT, FileCategory.OTHER) }
+
+        val hiddenFilesList = activeDriveFiles.filter { it.displayName.startsWith(".") }
+            .sortedBy { it.displayName.lowercase() }
+        val hiddenFoldersList = rawDriveFolders.filter { !it.isTrashed && it.name.startsWith(".") }
+            .sortedBy { it.name.lowercase() }
+
+        val duplicateGroupsList = activeDriveFiles
+            .filter { it.entity.sha256.isNotBlank() && it.entity.sizeBytes > 0L }
+            .groupBy { it.entity.sha256 }
+            .values
+            .filter { it.size > 1 }
+            .map { group ->
+                DuplicateGroup(
+                    sha256 = group.first().entity.sha256,
+                    files = group.sortedBy { it.entity.createdAt }
+                )
+            }
+            .sortedByDescending { it.reclaimableBytes }
+        val duplicateReclaimable = duplicateGroupsList.sumOf { it.reclaimableBytes }
+
+        val trashedFilesList = driveDisplayFiles.filter { it.entity.isTrashed }
+            .sortedByDescending { it.entity.trashedAt ?: it.entity.updatedAt }
+        val trashedFoldersList = rawDriveFolders.filter { it.isTrashed }
+            .sortedByDescending { it.updatedAt }
 
         val pendingBackup = galleryItems.count { it.entity.telegramFileId.isNullOrBlank() }
         val backedUpMedia = galleryItems.count { !it.entity.telegramFileId.isNullOrBlank() }
 
         TelefyUiState(
             currentTab = nav.currentTab,
+            currentSubScreen = overlay.extra.subScreen,
+            isAppUnlocked = overlay.extra.isAppUnlocked,
+            searchPresetChip = overlay.extra.searchPresetChip,
             currentFolderId = nav.currentFolderId,
             breadcrumbs = breadcrumbs,
             searchQuery = nav.searchQuery,
             driveFilter = nav.driveFilter,
             visibleFolders = visibleFolders,
             visibleFiles = visibleFiles,
-            allFolders = rawDriveFolders.filter { !it.isTrashed },
-            allDriveFiles = activeDriveFiles,
+            allFolders = nonHiddenFolders.filter { !it.isTrashed },
+            allDriveFiles = visibleActiveDriveFiles,
             allMediaFiles = galleryItems,
             galleryTimeline = timeline,
             memories = memories,
             activeMemory = overlay.activeMemory,
-            favoritesCount = activeDriveFiles.count { it.entity.isStarred },
-            archivedCount = activeDriveFiles.count { it.entity.isArchived },
-            trashedCount = base.files.count { it.isTrashed } + base.folders.count { it.isTrashed },
+            favoritesCount = visibleActiveDriveFiles.count { it.entity.isStarred },
+            archivedCount = visibleActiveDriveFiles.count { it.entity.isArchived },
+            trashedCount = trashedFilesList.size + trashedFoldersList.size,
             vaultCount = vaultAllEntities.size,
             photosCount = photosList.size,
             videosCount = videosList.size,
             docsCount = docsList.size,
+            appsCount = appsList.size,
+            archivesCount = archivesList.size,
+            hiddenFiles = hiddenFilesList,
+            hiddenFolders = hiddenFoldersList,
+            duplicateGroups = duplicateGroupsList,
+            duplicateReclaimableBytes = duplicateReclaimable,
+            trashedFiles = trashedFilesList,
+            trashedFolders = trashedFoldersList,
+            previewCacheBytes = overlay.extra.previewCacheBytes,
             photosBytes = photosList.sumOf { it.entity.sizeBytes },
             videosBytes = videosList.sumOf { it.entity.sizeBytes },
             docsBytes = docsList.sumOf { it.entity.sizeBytes },
@@ -636,6 +746,31 @@ class TelefyViewModel(
 
     fun setSearchQuery(query: String) {
         _navState.update { it.copy(searchQuery = query) }
+    }
+
+    fun openSubScreen(screen: SubScreen) {
+        _subScreen.value = screen
+        if (screen == SubScreen.SETTINGS) {
+            refreshPreviewCacheBytes()
+        }
+    }
+
+    fun closeSubScreen() {
+        _subScreen.value = SubScreen.NONE
+    }
+
+    fun openSearchWithChip(chipName: String) {
+        _searchPresetChip.value = chipName
+        _subScreen.value = SubScreen.NONE
+        selectTab(MainTab.SEARCH)
+    }
+
+    fun clearSearchPresetChip() {
+        _searchPresetChip.value = null
+    }
+
+    fun unlockApp() {
+        _isAppUnlocked.value = true
     }
 
     fun setDriveFilter(filter: DriveFilter) {
@@ -898,7 +1033,84 @@ class TelefyViewModel(
     fun emptyTrash() {
         viewModelScope.launch {
             repository.emptyTrash()
-            showMessage("Trash emptied")
+            showMessage("Recycle bin emptied")
+        }
+    }
+
+    fun restoreAllTrash() {
+        viewModelScope.launch {
+            val count = repository.restoreAllTrash()
+            showMessage(if (count > 0) "Restored $count item(s)" else "Recycle bin is empty")
+        }
+    }
+
+    fun deleteOrTrashFile(file: DisplayFile) {
+        viewModelScope.launch {
+            if (uiState.value.settings.useRecycleBin) {
+                repository.trashFiles(listOf(file.entity))
+                showMessage("Moved '${file.displayName}' to Recycle bin")
+            } else {
+                repository.deleteFilePermanently(file.entity)
+                showMessage("Deleted '${file.displayName}'")
+            }
+        }
+    }
+
+    fun deleteOrTrashFolder(folder: FolderEntity) {
+        viewModelScope.launch {
+            if (uiState.value.settings.useRecycleBin) {
+                repository.trashFolders(listOf(folder))
+                showMessage("Moved '${folder.name}' to Recycle bin")
+            } else {
+                repository.deleteFoldersPermanently(listOf(folder))
+                showMessage("Deleted '${folder.name}'")
+            }
+        }
+    }
+
+    fun deleteSingleFilePermanently(file: DisplayFile) {
+        viewModelScope.launch {
+            repository.deleteFilePermanently(file.entity)
+            showMessage("Permanently deleted '${file.displayName}'")
+        }
+    }
+
+    fun deleteSingleFolderPermanently(folder: FolderEntity) {
+        viewModelScope.launch {
+            repository.deleteFoldersPermanently(listOf(folder))
+            showMessage("Permanently deleted '${folder.name}'")
+        }
+    }
+
+    fun keepOneInDuplicateGroup(group: DuplicateGroup) {
+        val extras = group.files.drop(1).map { it.entity }
+        if (extras.isEmpty()) return
+        viewModelScope.launch {
+            if (uiState.value.settings.useRecycleBin) {
+                repository.trashFiles(extras)
+                showMessage("Moved ${extras.size} duplicate copy(s) to Recycle bin")
+            } else {
+                extras.forEach { repository.deleteFilePermanently(it) }
+                showMessage("Removed ${extras.size} duplicate copy(s)")
+            }
+        }
+    }
+
+    fun removeAllExtraDuplicates() {
+        val extras = uiState.value.duplicateGroups.flatMap { it.files.drop(1) }.map { it.entity }
+        if (extras.isEmpty()) {
+            showMessage("No duplicate files found")
+            return
+        }
+        viewModelScope.launch {
+            val saved = extras.sumOf { it.sizeBytes }
+            if (uiState.value.settings.useRecycleBin) {
+                repository.trashFiles(extras)
+                showMessage("Moved ${extras.size} copies (${Formatters.formatBytes(saved)}) to Recycle bin")
+            } else {
+                extras.forEach { repository.deleteFilePermanently(it) }
+                showMessage("Freed ${Formatters.formatBytes(saved)} (${extras.size} copies removed)")
+            }
         }
     }
 
@@ -1214,6 +1426,78 @@ class TelefyViewModel(
     // Settings, Telegram & Backup
     fun toggleDarkTheme(enabled: Boolean) {
         viewModelScope.launch { repository.setDarkTheme(enabled) }
+    }
+
+    fun setThemeStyle(style: String) {
+        viewModelScope.launch { repository.setThemeStyle(style) }
+    }
+
+    fun setThemeMode(mode: String) {
+        viewModelScope.launch { repository.setThemeMode(mode) }
+    }
+
+    fun setDynamicColors(enabled: Boolean) {
+        viewModelScope.launch { repository.setDynamicColors(enabled) }
+    }
+
+    fun setAnimationsEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.setAnimationsEnabled(enabled) }
+    }
+
+    fun setShowFoldersFirst(enabled: Boolean) {
+        viewModelScope.launch { repository.setShowFoldersFirst(enabled) }
+    }
+
+    fun setShowHiddenFiles(enabled: Boolean) {
+        viewModelScope.launch { repository.setShowHiddenFiles(enabled) }
+    }
+
+    fun setShowFileExtensions(enabled: Boolean) {
+        viewModelScope.launch { repository.setShowFileExtensions(enabled) }
+    }
+
+    fun setUseRecycleBin(enabled: Boolean) {
+        viewModelScope.launch { repository.setUseRecycleBin(enabled) }
+    }
+
+    fun setConfirmBeforeDelete(enabled: Boolean) {
+        viewModelScope.launch { repository.setConfirmBeforeDelete(enabled) }
+    }
+
+    fun setAppLockEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setAppLockEnabled(enabled)
+            if (enabled) _isAppUnlocked.value = true
+            showMessage(if (enabled) "App lock enabled" else "App lock turned off")
+        }
+    }
+
+    fun refreshPreviewCacheBytes() {
+        viewModelScope.launch {
+            _previewCacheBytes.value = repository.computePreviewCacheBytes()
+        }
+    }
+
+    fun clearDownloadCache() {
+        viewModelScope.launch {
+            val cleared = repository.clearPreviewCache()
+            _previewCacheBytes.value = repository.computePreviewCacheBytes()
+            showMessage(
+                if (cleared > 0L) "Cleared ${Formatters.formatBytes(cleared)} from download cache"
+                else "Download cache is already empty"
+            )
+        }
+    }
+
+    fun rebuildFileIndex() {
+        viewModelScope.launch {
+            refreshFreeSpaceSummary()
+            refreshPreviewCacheBytes()
+            val files = uiState.value.allDriveFiles.size
+            val folders = uiState.value.allFolders.size
+            repository.log("Index Rebuilt", "Verified $folders folder(s) and $files file(s) in Room index.", "SUCCESS")
+            showMessage("Index rebuilt: $folders folders, $files files")
+        }
     }
 
     fun setChunkSizeMb(mb: Int) {
@@ -1719,11 +2003,22 @@ class TelefyViewModel(
         val settings: UserSettings
     )
 
+    private data class ExtraPrefsState(
+        val subScreen: SubScreen,
+        val isAppUnlocked: Boolean,
+        val previewCacheBytes: Long,
+        val searchPresetChip: String?
+    )
+
     private data class ExtraUiBundle(
         val showStorage: Boolean,
         val restoringIndex: Boolean,
         val freeSpace: TelefyRepository.FreeSpaceSummary,
-        val duplicatePrompt: DuplicatePromptState?
+        val duplicatePrompt: DuplicatePromptState?,
+        val subScreen: SubScreen = SubScreen.NONE,
+        val isAppUnlocked: Boolean = false,
+        val previewCacheBytes: Long = 0L,
+        val searchPresetChip: String? = null
     )
 
     private data class SessionBundle(

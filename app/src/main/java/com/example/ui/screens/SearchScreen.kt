@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,7 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,29 +15,32 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.data.local.FolderEntity
 import com.example.ui.theme.LocalLiquidGlass
 import com.example.ui.theme.TelefyInk
 import com.example.ui.utils.FileCategory
@@ -75,7 +77,9 @@ private enum class SearchChip(val label: String) {
     VIDEOS("Videos"),
     AUDIO("Audio"),
     DOCS("Docs"),
-    SYNCED("Cloud")
+    APPS("Apps"),
+    ARCHIVES("Archives"),
+    FOLDERS("Folders")
 }
 
 @Composable
@@ -89,29 +93,51 @@ fun SearchScreen(
     val chunksBaseDir = remember(context) { File(context.filesDir, "chunks") }
     var activeChip by remember { mutableStateOf(SearchChip.ALL) }
 
-    val matchingFiles = remember(state.allDriveFiles, state.searchQuery, activeChip) {
-        val q = state.searchQuery.trim()
-        state.allDriveFiles.filter { item ->
-            val matchesText = q.isBlank() ||
-                item.displayName.contains(q, ignoreCase = true) ||
-                item.entity.caption.contains(q, ignoreCase = true) ||
-                Formatters.timelineGroupLabel(item.entity.createdAt).contains(q, ignoreCase = true)
-            val matchesChip = when (activeChip) {
-                SearchChip.ALL -> true
-                SearchChip.IMAGES -> item.category == FileCategory.IMAGE
-                SearchChip.VIDEOS -> item.category == FileCategory.VIDEO
-                SearchChip.AUDIO -> item.category == FileCategory.AUDIO
-                SearchChip.DOCS -> item.category in setOf(FileCategory.PDF, FileCategory.TEXT, FileCategory.ARCHIVE)
-                SearchChip.SYNCED -> item.entity.telegramFileId != null
-            }
-            matchesText && matchesChip
-        }.sortedByDescending { it.entity.createdAt }
+    LaunchedEffect(state.searchPresetChip) {
+        val preset = state.searchPresetChip ?: return@LaunchedEffect
+        SearchChip.entries.firstOrNull { it.label.equals(preset, ignoreCase = true) }?.let {
+            activeChip = it
+        }
+        viewModel.clearSearchPresetChip()
     }
 
-    val matchingAlbums = remember(state.allFolders, state.searchQuery) {
+    val matchingFiles = remember(state.allDriveFiles, state.searchQuery, activeChip) {
+        if (activeChip == SearchChip.FOLDERS) {
+            emptyList()
+        } else {
+            val q = state.searchQuery.trim()
+            state.allDriveFiles.filter { item ->
+                val matchesText = q.isBlank() ||
+                    item.displayName.contains(q, ignoreCase = true) ||
+                    item.entity.caption.contains(q, ignoreCase = true) ||
+                    Formatters.timelineGroupLabel(item.entity.createdAt).contains(q, ignoreCase = true)
+                val matchesChip = when (activeChip) {
+                    SearchChip.ALL -> true
+                    SearchChip.IMAGES -> item.category == FileCategory.IMAGE
+                    SearchChip.VIDEOS -> item.category == FileCategory.VIDEO
+                    SearchChip.AUDIO -> item.category == FileCategory.AUDIO
+                    SearchChip.DOCS -> item.category in setOf(FileCategory.PDF, FileCategory.TEXT)
+                    SearchChip.APPS -> item.category == FileCategory.APP
+                    SearchChip.ARCHIVES -> item.category == FileCategory.ARCHIVE
+                    SearchChip.FOLDERS -> false
+                }
+                matchesText && matchesChip
+            }.sortedByDescending { it.entity.createdAt }
+        }
+    }
+
+    val matchingFolders = remember(state.allFolders, state.searchQuery, activeChip) {
         val q = state.searchQuery.trim()
-        if (q.isBlank()) emptyList()
-        else state.allFolders.filter { it.name.contains(q, ignoreCase = true) }
+        when {
+            activeChip == SearchChip.FOLDERS -> {
+                if (q.isBlank()) state.allFolders.sortedBy { it.name.lowercase() }
+                else state.allFolders.filter { it.name.contains(q, ignoreCase = true) }
+            }
+            activeChip == SearchChip.ALL && q.isNotBlank() -> {
+                state.allFolders.filter { it.name.contains(q, ignoreCase = true) }
+            }
+            else -> emptyList()
+        }
     }
 
     val isFiltering = state.searchQuery.isNotBlank() || activeChip != SearchChip.ALL
@@ -121,7 +147,7 @@ fun SearchScreen(
             .fillMaxSize()
             .statusBarsPadding()
     ) {
-        // Top Search Row: Circular Dark Back Button + Crisp White Pill Search Input (Screenshot #1)
+        // Top Search Row: Circular Dark Back Button + Crisp White Pill Search Input
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -209,7 +235,7 @@ fun SearchScreen(
             }
         }
 
-        // Pill Filter Chips (Active = Charcoal Black, Inactive = Pure White)
+        // 8 Pill Filter Chips: All, Images, Videos, Audio, Docs, Apps, Archives, Folders
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -254,7 +280,6 @@ fun SearchScreen(
         }
 
         if (!isFiltering) {
-            // Centered Minimalist Empty State matching Screenshot #1
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -297,73 +322,40 @@ fun SearchScreen(
                 }
             }
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 116.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            val totalCount = matchingFolders.size + matchingFiles.size
+            LazyColumn(
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 116.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                if (matchingAlbums.isNotEmpty()) {
-                    item(span = { GridItemSpan(3) }) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "Folders (${matchingAlbums.size})",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            matchingAlbums.forEach { folder ->
-                                Surface(
-                                    onClick = { viewModel.openFolder(folder.id) },
-                                    shape = RoundedCornerShape(22.dp),
-                                    color = MaterialTheme.colorScheme.surface,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(44.dp)
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .background(MaterialTheme.colorScheme.surfaceVariant),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(Icons.Outlined.Folder, null, tint = MaterialTheme.colorScheme.onSurface)
-                                        }
-                                        Spacer(Modifier.width(12.dp))
-                                        Column {
-                                            Text(folder.name, style = MaterialTheme.typography.titleMedium)
-                                            Text(
-                                                Formatters.formatShortDate(folder.updatedAt),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(4.dp))
-                        }
+                item(key = "count_header") {
+                    Text(
+                        text = if (totalCount == 0) "No matching results" else "$totalCount result(s)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                }
+
+                if (matchingFolders.isNotEmpty()) {
+                    items(matchingFolders, key = { "folder_${it.id}" }) { folder ->
+                        SearchFolderCardRow(
+                            folder = folder,
+                            itemCount = state.folderItemCountMap[folder.id] ?: 0,
+                            onClick = { viewModel.openFolder(folder.id) }
+                        )
                     }
                 }
 
-                item(span = { GridItemSpan(3) }) {
-                    Text(
-                        text = if (matchingFiles.isEmpty()) "No matching files found" else "${matchingFiles.size} result(s)",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 4.dp)
-                    )
-                }
-
-                items(matchingFiles, key = { "search_${it.entity.id}" }) { item ->
-                    SearchThumbTile(
-                        item = item,
-                        chunksBaseDir = chunksBaseDir,
-                        onClick = { viewModel.openPreview(item, matchingFiles) }
-                    )
+                if (matchingFiles.isNotEmpty()) {
+                    items(matchingFiles, key = { "file_${it.entity.id}" }) { item ->
+                        SearchFileCardRow(
+                            item = item,
+                            chunksBaseDir = chunksBaseDir,
+                            showFileExtensions = state.settings.showFileExtensions,
+                            onClick = { viewModel.openPreview(item, matchingFiles) }
+                        )
+                    }
                 }
             }
         }
@@ -371,50 +363,139 @@ fun SearchScreen(
 }
 
 @Composable
-private fun SearchThumbTile(
+private fun SearchFolderCardRow(
+    folder: FolderEntity,
+    itemCount: Int,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("search_folder_${folder.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Folder,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = folder.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Normal,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "$itemCount item(s) • ${Formatters.formatShortDate(folder.updatedAt)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = "Open folder",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchFileCardRow(
     item: DisplayFile,
     chunksBaseDir: File,
+    showFileExtensions: Boolean,
     onClick: () -> Unit
 ) {
     val thumbFile = remember(item.entity.id, item.entity.thumbnailLocalPath) {
-        if (item.category == FileCategory.IMAGE) {
+        if (item.category == FileCategory.IMAGE && !item.entity.isEncrypted) {
             resolveDisplayThumbnailFile(chunksBaseDir, item.entity)
         } else null
     }
+    val ext = item.displayName.substringAfterLast('.', "").lowercase()
+    val icon = when {
+        item.entity.isVault -> Icons.Outlined.Lock
+        item.category == FileCategory.VIDEO -> Icons.Outlined.Videocam
+        item.category == FileCategory.AUDIO -> Icons.Outlined.MusicNote
+        item.category == FileCategory.APP -> Icons.Outlined.PhoneAndroid
+        item.category == FileCategory.ARCHIVE -> Icons.Outlined.Inventory2
+        ext in setOf("json", "xml", "html", "js", "ts", "kt", "py", "css", "md") -> Icons.Rounded.Code
+        else -> Icons.Outlined.Description
+    }
+    val shownName = Formatters.formatDisplayFileName(item.displayName, showFileExtensions)
 
-    Box(
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface,
         modifier = Modifier
-            .aspectRatio(1f)
-            .clip(RoundedCornerShape(18.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
+            .fillMaxWidth()
+            .testTag("search_file_${item.entity.id}")
     ) {
-        if (thumbFile != null) {
-            AsyncImage(
-                model = thumbFile,
-                contentDescription = item.displayName,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            val icon = when {
-                item.entity.isVault -> Icons.Outlined.Lock
-                item.category == FileCategory.VIDEO -> Icons.Outlined.Videocam
-                item.category == FileCategory.AUDIO -> Icons.Outlined.MusicNote
-                else -> Icons.Outlined.Description
-            }
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.padding(8.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(icon, contentDescription = item.displayName, tint = MaterialTheme.colorScheme.onSurface)
+                if (thumbFile != null) {
+                    AsyncImage(
+                        model = thumbFile,
+                        contentDescription = shownName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = item.displayName,
-                    style = MaterialTheme.typography.labelSmall,
+                    text = shownName,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Normal,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "${Formatters.formatBytes(item.entity.sizeBytes)} • ${Formatters.formatShortDate(item.entity.updatedAt)}",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }

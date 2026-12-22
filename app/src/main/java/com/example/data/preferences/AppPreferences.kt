@@ -22,6 +22,16 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 
 data class UserSettings(
     val isDarkTheme: Boolean = false,
+    val themeStyle: String = "SILVER_GLASS",
+    val themeMode: String = "LIGHT",
+    val dynamicColors: Boolean = false,
+    val animationsEnabled: Boolean = true,
+    val showFoldersFirst: Boolean = true,
+    val showHiddenFiles: Boolean = false,
+    val showFileExtensions: Boolean = true,
+    val useRecycleBin: Boolean = true,
+    val confirmBeforeDelete: Boolean = true,
+    val appLockEnabled: Boolean = false,
     val chunkSizeMb: Int = 19,
     val telegramBotToken: String = "",
     val telegramChatId: String = "",
@@ -47,10 +57,10 @@ data class UserSettings(
     val vaultPinHash: String? = null,
     val vaultPinSalt: String? = null,
     val vaultAutoLockSeconds: Int = 60,
-    val viewMode: String = "GRID",
+    val viewMode: String = "LIST",
     val galleryColumns: Int = 3,
-    val sortBy: String = "DATE",
-    val sortAsc: Boolean = false,
+    val sortBy: String = "NAME",
+    val sortAsc: Boolean = true,
     val isSeeded: Boolean = false,
     val samplePhotosSeededV2: Boolean = false
 ) {
@@ -65,6 +75,16 @@ class AppPreferences(private val context: Context) {
 
     private object Keys {
         val DARK_THEME = booleanPreferencesKey("dark_theme")
+        val THEME_STYLE = stringPreferencesKey("theme_style")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val DYNAMIC_COLORS = booleanPreferencesKey("dynamic_colors")
+        val ANIMATIONS_ENABLED = booleanPreferencesKey("animations_enabled")
+        val SHOW_FOLDERS_FIRST = booleanPreferencesKey("show_folders_first")
+        val SHOW_HIDDEN_FILES = booleanPreferencesKey("show_hidden_files")
+        val SHOW_FILE_EXTENSIONS = booleanPreferencesKey("show_file_extensions")
+        val USE_RECYCLE_BIN = booleanPreferencesKey("use_recycle_bin")
+        val CONFIRM_BEFORE_DELETE = booleanPreferencesKey("confirm_before_delete")
+        val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
         val CHUNK_SIZE_MB = intPreferencesKey("chunk_size_mb")
         val TELEGRAM_TOKEN = stringPreferencesKey("telegram_bot_token")
         val TELEGRAM_CHAT_ID = stringPreferencesKey("telegram_chat_id")
@@ -103,8 +123,20 @@ class AppPreferences(private val context: Context) {
         val storedDay = prefs[Keys.LAST_MOBILE_DATA_DAY] ?: ""
         val dailyBytes = if (storedDay == today) prefs[Keys.DAILY_MOBILE_BYTES] ?: 0L else 0L
 
+        val legacyDark = prefs[Keys.DARK_THEME] ?: false
+        val storedMode = prefs[Keys.THEME_MODE] ?: if (legacyDark) "DARK" else "LIGHT"
         UserSettings(
-            isDarkTheme = prefs[Keys.DARK_THEME] ?: false,
+            isDarkTheme = legacyDark,
+            themeStyle = prefs[Keys.THEME_STYLE] ?: "SILVER_GLASS",
+            themeMode = storedMode,
+            dynamicColors = prefs[Keys.DYNAMIC_COLORS] ?: false,
+            animationsEnabled = prefs[Keys.ANIMATIONS_ENABLED] ?: true,
+            showFoldersFirst = prefs[Keys.SHOW_FOLDERS_FIRST] ?: true,
+            showHiddenFiles = prefs[Keys.SHOW_HIDDEN_FILES] ?: false,
+            showFileExtensions = prefs[Keys.SHOW_FILE_EXTENSIONS] ?: true,
+            useRecycleBin = prefs[Keys.USE_RECYCLE_BIN] ?: true,
+            confirmBeforeDelete = prefs[Keys.CONFIRM_BEFORE_DELETE] ?: true,
+            appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false,
             chunkSizeMb = (prefs[Keys.CHUNK_SIZE_MB] ?: 19).coerceAtLeast(1),
             telegramBotToken = KeystoreSecretStore.decrypt(prefs[Keys.TELEGRAM_TOKEN]),
             telegramChatId = KeystoreSecretStore.decrypt(prefs[Keys.TELEGRAM_CHAT_ID]),
@@ -130,10 +162,10 @@ class AppPreferences(private val context: Context) {
             vaultPinHash = prefs[Keys.VAULT_PIN_HASH]?.let { KeystoreSecretStore.decrypt(it).ifBlank { null } },
             vaultPinSalt = prefs[Keys.VAULT_PIN_SALT]?.let { KeystoreSecretStore.decrypt(it).ifBlank { null } },
             vaultAutoLockSeconds = prefs[Keys.VAULT_AUTO_LOCK_SEC] ?: 60,
-            viewMode = prefs[Keys.VIEW_MODE] ?: "GRID",
+            viewMode = prefs[Keys.VIEW_MODE] ?: "LIST",
             galleryColumns = prefs[Keys.GALLERY_COLUMNS] ?: 3,
-            sortBy = prefs[Keys.SORT_BY] ?: "DATE",
-            sortAsc = prefs[Keys.SORT_ASC] ?: false,
+            sortBy = prefs[Keys.SORT_BY] ?: "NAME",
+            sortAsc = prefs[Keys.SORT_ASC] ?: true,
             isSeeded = prefs[Keys.IS_SEEDED] ?: false,
             samplePhotosSeededV2 = prefs[Keys.SAMPLE_PHOTOS_V2] ?: false
         )
@@ -169,7 +201,54 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun setDarkTheme(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.DARK_THEME] = enabled }
+        context.dataStore.edit {
+            it[Keys.DARK_THEME] = enabled
+            it[Keys.THEME_MODE] = if (enabled) "DARK" else "LIGHT"
+        }
+    }
+
+    suspend fun setThemeStyle(style: String) {
+        context.dataStore.edit { it[Keys.THEME_STYLE] = style }
+    }
+
+    suspend fun setThemeMode(mode: String) {
+        context.dataStore.edit {
+            it[Keys.THEME_MODE] = mode
+            if (mode == "DARK") it[Keys.DARK_THEME] = true
+            else if (mode == "LIGHT") it[Keys.DARK_THEME] = false
+        }
+    }
+
+    suspend fun setDynamicColors(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.DYNAMIC_COLORS] = enabled }
+    }
+
+    suspend fun setAnimationsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.ANIMATIONS_ENABLED] = enabled }
+    }
+
+    suspend fun setShowFoldersFirst(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SHOW_FOLDERS_FIRST] = enabled }
+    }
+
+    suspend fun setShowHiddenFiles(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SHOW_HIDDEN_FILES] = enabled }
+    }
+
+    suspend fun setShowFileExtensions(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SHOW_FILE_EXTENSIONS] = enabled }
+    }
+
+    suspend fun setUseRecycleBin(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.USE_RECYCLE_BIN] = enabled }
+    }
+
+    suspend fun setConfirmBeforeDelete(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.CONFIRM_BEFORE_DELETE] = enabled }
+    }
+
+    suspend fun setAppLockEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.APP_LOCK_ENABLED] = enabled }
     }
 
     suspend fun setChunkSizeMb(sizeMb: Int) {

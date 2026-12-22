@@ -1,11 +1,13 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.Image
+import android.Manifest
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,54 +20,68 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AddPhotoAlternate
-import androidx.compose.material.icons.rounded.Archive
-import androidx.compose.material.icons.rounded.AutoAwesomeMosaic
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CreateNewFolder
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.DeleteForever
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.outlined.Android
+import androidx.compose.material.icons.outlined.AudioFile
+import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.DriveFileRenameOutline
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.FolderZip
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.InsertDriveFile
+import androidx.compose.material.icons.outlined.PictureAsPdf
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.VideoFile
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.NoteAdd
-import androidx.compose.material.icons.rounded.RestoreFromTrash
-import androidx.compose.material.icons.rounded.SelectAll
-import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,39 +91,36 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import coil.compose.AsyncImage
-import com.example.R
-import com.example.data.local.FileEntity
-import com.example.data.local.FolderEntity
-import com.example.ui.components.BreadcrumbBar
-import com.example.ui.components.CreateNoteDialog
+import com.example.data.local.DeviceFileItem
+import com.example.data.local.DeviceStorageBrowser
+import com.example.ui.components.ConfirmDeleteDialog
 import com.example.ui.components.FileCardItem
-import com.example.ui.components.FolderEditorDialog
 import com.example.ui.components.MoveToFolderDialog
 import com.example.ui.components.RenameDialog
-import com.example.ui.theme.FolderColor
-import com.example.ui.theme.PhotosBlue
-import com.example.ui.theme.PhotosGreen
-import com.example.ui.theme.PhotosRed
-import com.example.ui.theme.PhotosYellow
+import com.example.ui.theme.LocalLiquidGlass
+import com.example.ui.theme.TelefyInk
 import com.example.ui.utils.FileCategory
+import com.example.ui.utils.Formatters
 import com.example.ui.utils.resolveDisplayThumbnailFile
 import com.example.ui.viewmodel.DisplayFile
 import com.example.ui.viewmodel.DriveFilter
 import com.example.ui.viewmodel.MainTab
 import com.example.ui.viewmodel.TelefyUiState
 import com.example.ui.viewmodel.TelefyViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material.icons.rounded.Search
-import com.example.ui.theme.LocalLiquidGlass
-import com.example.ui.theme.TelefyInk
-
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DriveScreen(
     state: TelefyUiState,
@@ -117,548 +130,1083 @@ fun DriveScreen(
     onExportFile: (DisplayFile) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val glass = LocalLiquidGlass.current
     val context = LocalContext.current
-    val chunksBaseDir = remember(context) { File(context.filesDir, "chunks") }
+    val scope = rememberCoroutineScope()
+    val glass = LocalLiquidGlass.current
 
-    var showCreateFolderDialog by remember { mutableStateOf(false) }
-    var editingFolder by remember { mutableStateOf<FolderEntity?>(null) }
-    var renamingFile by remember { mutableStateOf<DisplayFile?>(null) }
-    var movingSingleFile by remember { mutableStateOf<DisplayFile?>(null) }
-    var showBulkMoveDialog by remember { mutableStateOf(false) }
-    var showCreateNoteDialog by remember { mutableStateOf(false) }
-    var sortMenuExpanded by remember { mutableStateOf(false) }
+    val rootDir = remember { DeviceStorageBrowser.rootDirectory() }
+    var currentDir by remember { mutableStateOf(rootDir) }
+    var hasAccess by remember { mutableStateOf(DeviceStorageBrowser.hasAllFilesAccess(context)) }
+    var deviceItems by remember { mutableStateOf<List<DeviceFileItem>>(emptyList()) }
+    var isLoadingDir by remember { mutableStateOf(false) }
+    var reloadNonce by remember { mutableIntStateOf(0) }
 
+    var showSortSheet by remember { mutableStateOf(false) }
+    var renamingDeviceItem by remember { mutableStateOf<DeviceFileItem?>(null) }
+    var detailsDeviceItem by remember { mutableStateOf<DeviceFileItem?>(null) }
+    var pendingDeleteDeviceItem by remember { mutableStateOf<DeviceFileItem?>(null) }
+
+    // Filtered library mode is only used when Home/Tools jumps straight to a cloud filter
+    val isDeviceBrowserMode = state.driveFilter == DriveFilter.ALL && state.currentFolderId == null
     val isGrid = state.settings.viewMode == "GRID"
-    val isTrash = state.driveFilter == DriveFilter.TRASH
-    val isArchive = state.driveFilter == DriveFilter.ARCHIVE
-    val isCollectionsHome = state.currentFolderId == null && state.driveFilter == DriveFilter.ALL && state.searchQuery.isBlank()
+    val isAtRoot = remember(currentDir.absolutePath, rootDir.absolutePath) {
+        currentDir.absolutePath == rootDir.absolutePath
+    }
+
+    val legacyPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        hasAccess = DeviceStorageBrowser.hasAllFilesAccess(context)
+        if (hasAccess) reloadNonce++
+    }
+
+    val requestAllFilesAccess: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                context.startActivity(DeviceStorageBrowser.buildAllFilesAccessIntent(context))
+            }.onFailure {
+                viewModel.showMessage("Could not open All files access settings")
+            }
+        } else {
+            legacyPermissionsLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                )
+            )
+        }
+    }
+
+    // Automatically detect permission changes when returning from System Settings
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        val granted = DeviceStorageBrowser.hasAllFilesAccess(context)
+        if (granted != hasAccess) {
+            hasAccess = granted
+        }
+        if (granted) {
+            reloadNonce++
+        }
+    }
+
+    LaunchedEffect(
+        hasAccess,
+        currentDir.absolutePath,
+        state.settings.showHiddenFiles,
+        state.settings.sortBy,
+        state.settings.sortAsc,
+        state.settings.showFoldersFirst,
+        reloadNonce
+    ) {
+        if (!hasAccess) {
+            deviceItems = emptyList()
+            return@LaunchedEffect
+        }
+        isLoadingDir = true
+        deviceItems = DeviceStorageBrowser.listDirectory(
+            dir = currentDir,
+            showHidden = state.settings.showHiddenFiles,
+            sortBy = state.settings.sortBy,
+            sortAsc = state.settings.sortAsc,
+            showFoldersFirst = state.settings.showFoldersFirst
+        )
+        isLoadingDir = false
+    }
+
+    // Walk back up Internal Storage subfolders before switching away from the Files tab
+    BackHandler(enabled = isDeviceBrowserMode && !isAtRoot) {
+        val parent = currentDir.parentFile
+        currentDir = if (parent != null && parent.absolutePath.startsWith(rootDir.absolutePath)) {
+            parent
+        } else {
+            rootDir
+        }
+    }
+
+    val circleBg = if (glass.isDark) Color(0xFFF3F4F6) else TelefyInk
+    val circleFg = if (glass.isDark) TelefyInk else Color.White
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding()
     ) {
-        // Telefy Files Home Header matching Screenshot #4
-        if (isCollectionsHome) {
+        if (isDeviceBrowserMode) {
+            // Exact Telefy Files Header matching Screenshots #4 & #6
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 18.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+                    .padding(start = 18.dp, end = 16.dp, top = 12.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (!isAtRoot) {
+                    Surface(
+                        onClick = {
+                            val parent = currentDir.parentFile
+                            currentDir = if (parent != null && parent.absolutePath.startsWith(rootDir.absolutePath)) {
+                                parent
+                            } else {
+                                rootDir
+                            }
+                        },
+                        shape = CircleShape,
+                        color = circleBg,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("files_back_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Up one folder",
+                                tint = circleFg,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+                }
                 Text(
-                    text = "Files",
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.Medium,
+                    text = if (isAtRoot) "Internal Storage" else currentDir.name,
+                    fontSize = 30.sp,
+                    lineHeight = 36.sp,
+                    fontWeight = FontWeight.Normal,
                     color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                val circleBg = if (glass.isDark) Color(0xFFF3F4F6) else TelefyInk
-                val circleFg = if (glass.isDark) TelefyInk else Color.White
                 Surface(
                     onClick = { viewModel.selectTab(MainTab.SEARCH) },
                     shape = CircleShape,
                     color = circleBg,
-                    modifier = Modifier.size(48.dp).testTag("files_search_button")
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("files_search_button")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Search, contentDescription = "Search files", tint = circleFg, modifier = Modifier.size(20.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Search files",
+                            tint = circleFg,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
-                Box {
-                    Surface(
-                        onClick = { sortMenuExpanded = true },
-                        shape = CircleShape,
-                        color = circleBg,
-                        modifier = Modifier.size(48.dp).testTag("files_sort_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort", tint = circleFg, modifier = Modifier.size(20.dp))
-                        }
-                    }
-                    DropdownMenu(expanded = sortMenuExpanded, onDismissRequest = { sortMenuExpanded = false }) {
-                        listOf("DATE" to "Date", "NAME" to "Name", "SIZE" to "Size", "TYPE" to "Type").forEach { (key, label) ->
-                            val active = state.settings.sortBy == key
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        if (active) "$label (${if (state.settings.sortAsc) "Asc" else "Desc"})" else label,
-                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                },
-                                onClick = {
-                                    sortMenuExpanded = false
-                                    val nextAsc = if (active) !state.settings.sortAsc else (key == "NAME")
-                                    viewModel.setSort(key, nextAsc)
-                                }
-                            )
-                        }
+                Surface(
+                    onClick = { showSortSheet = true },
+                    shape = CircleShape,
+                    color = circleBg,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("files_sort_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Sort,
+                            contentDescription = "Sort",
+                            tint = circleFg,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
                 Surface(
                     onClick = { viewModel.setViewMode(if (isGrid) "LIST" else "GRID") },
                     shape = CircleShape,
                     color = circleBg,
-                    modifier = Modifier.size(48.dp).testTag("files_layout_button")
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("files_layout_button")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = if (isGrid) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
+                            imageVector = if (isGrid) Icons.AutoMirrored.Rounded.ViewList else Icons.Outlined.GridView,
                             contentDescription = "Toggle layout",
                             tint = circleFg,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
             }
+
+            if (!hasAccess) {
+                AllFilesPermissionPrompt(
+                    onGrantAccess = requestAllFilesAccess,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 112.dp)
+                )
+            } else {
+                // Minimal breadcrumb strip only when inside subfolders
+                if (!isAtRoot) {
+                    val trail = remember(currentDir.absolutePath, rootDir.absolutePath) {
+                        DeviceStorageBrowser.breadcrumbsFor(currentDir, rootDir)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 18.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        trail.forEachIndexed { idx, dir ->
+                            val isLast = idx == trail.lastIndex
+                            Text(
+                                text = if (idx == 0) "Internal Storage" else dir.name,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isLast) {
+                                    MaterialTheme.colorScheme.onBackground
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !isLast) { currentDir = dir }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                            )
+                            if (!isLast) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                }
+
+                val performDelete: (DeviceFileItem) -> Unit = { item ->
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            DeviceStorageBrowser.deleteDeviceItem(item)
+                        }
+                        res.onSuccess {
+                            viewModel.showMessage("Deleted '${item.name}'")
+                            reloadNonce++
+                        }.onFailure { err ->
+                            viewModel.showMessage(err.message ?: "Could not delete item")
+                        }
+                    }
+                }
+
+                val onItemClick: (DeviceFileItem) -> Unit = { item ->
+                    if (item.isDirectory) {
+                        currentDir = item.file
+                    } else {
+                        DeviceStorageBrowser.openFileWithSystem(context, item).onFailure {
+                            viewModel.showMessage("No app found to open '${item.name}'")
+                        }
+                    }
+                }
+
+                val onBackupToTelegram: (DeviceFileItem) -> Unit = { item ->
+                    if (!state.settings.isTelegramConfigured) {
+                        viewModel.showMessage("Connect Telegram in Cloud tab first")
+                    } else {
+                        viewModel.uploadFiles(listOf(Uri.fromFile(item.file)), toVault = false)
+                    }
+                }
+
+                val onShareItem: (DeviceFileItem) -> Unit = { item ->
+                    DeviceStorageBrowser.shareFileWithSystem(context, item).onFailure {
+                        viewModel.showMessage("Could not share '${item.name}'")
+                    }
+                }
+
+                val onRequestDelete: (DeviceFileItem) -> Unit = { item ->
+                    if (state.settings.confirmBeforeDelete) {
+                        pendingDeleteDeviceItem = item
+                    } else {
+                        performDelete(item)
+                    }
+                }
+
+                if (isLoadingDir && deviceItems.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(bottom = 112.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.onBackground)
+                    }
+                } else if (deviceItems.isEmpty()) {
+                    EmptyDeviceFolderState(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(bottom = 112.dp)
+                    )
+                } else if (isGrid) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val cols = when {
+                            maxWidth >= 840.dp -> 5
+                            maxWidth >= 560.dp -> 4
+                            else -> 3
+                        }
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(cols),
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 6.dp,
+                                bottom = 116.dp
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            items(deviceItems, key = { it.path }) { item ->
+                                DeviceFileGridTile(
+                                    item = item,
+                                    showExtensions = state.settings.showFileExtensions,
+                                    isDark = glass.isDark,
+                                    onClick = { onItemClick(item) },
+                                    onBackupToTelegram = { onBackupToTelegram(item) },
+                                    onShare = { onShareItem(item) },
+                                    onRename = { renamingDeviceItem = item },
+                                    onDetails = { detailsDeviceItem = item },
+                                    onDelete = { onRequestDelete(item) }
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = 4.dp,
+                            bottom = 116.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("device_files_list")
+                    ) {
+                        items(deviceItems, key = { it.path }) { item ->
+                            DeviceFileListCard(
+                                item = item,
+                                showExtensions = state.settings.showFileExtensions,
+                                isDark = glass.isDark,
+                                onClick = { onItemClick(item) },
+                                onBackupToTelegram = { onBackupToTelegram(item) },
+                                onShare = { onShareItem(item) },
+                                onRename = { renamingDeviceItem = item },
+                                onDetails = { detailsDeviceItem = item },
+                                onDelete = { onRequestDelete(item) }
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            // Filtered Library View (when opened via Home -> Music/Starred or Tools -> Large files)
+            FilteredCloudCollectionView(
+                state = state,
+                viewModel = viewModel,
+                onExportFile = onExportFile,
+                onOpenSort = { showSortSheet = true }
+            )
         }
-        // Sub-view Header Bar (inside Album, Favorites, Archive, Trash, etc.)
-        if (!isCollectionsHome) {
-            Row(
+    }
+
+    // Sort By Bottom Sheet — exact match to Screenshot #4
+    if (showSortSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showSortSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        ) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 6.dp)
             ) {
-                IconButton(
-                    onClick = { viewModel.navigateUpOneFolder() },
-                    modifier = Modifier.testTag("collection_back_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to Collections")
+                Text(
+                    text = "Sort by",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Normal,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+                listOf(
+                    "NAME" to "Name",
+                    "DATE" to "Date modified",
+                    "SIZE" to "Size",
+                    "TYPE" to "Type"
+                ).forEach { (key, label) ->
+                    val active = state.settings.sortBy == key
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val nextAsc = if (active) !state.settings.sortAsc else (key == "NAME")
+                                viewModel.setSort(key, nextAsc)
+                                showSortSheet = false
+                            }
+                            .padding(vertical = 15.dp)
+                            .testTag("sort_option_${key.lowercase()}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Normal,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (active) {
+                            Icon(
+                                imageVector = if (state.settings.sortAsc) {
+                                    Icons.Rounded.ArrowUpward
+                                } else {
+                                    Icons.Rounded.ArrowDownward
+                                },
+                                contentDescription = if (state.settings.sortAsc) "Ascending" else "Descending",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
-                val titleText = when {
-                    state.currentFolderId != null -> state.breadcrumbs.lastOrNull()?.name ?: "Album"
-                    else -> state.driveFilter.label
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Show folders first",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Normal,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Switch(
+                        checked = state.settings.showFoldersFirst,
+                        onCheckedChange = viewModel::setShowFoldersFirst,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = if (glass.isDark) TelefyInk else Color.White,
+                            checkedTrackColor = if (glass.isDark) Color(0xFFF3F4F6) else TelefyInk,
+                            uncheckedThumbColor = Color.White,
+                            uncheckedTrackColor = MaterialTheme.colorScheme.outline
+                        ),
+                        modifier = Modifier.testTag("sort_show_folders_first_switch")
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    renamingDeviceItem?.let { item ->
+        RenameDialog(
+            title = if (item.isDirectory) "Rename folder" else "Rename file",
+            initialValue = item.name,
+            onDismiss = { renamingDeviceItem = null },
+            onConfirm = { newName ->
+                renamingDeviceItem = null
+                scope.launch {
+                    val res = withContext(Dispatchers.IO) {
+                        DeviceStorageBrowser.renameDeviceItem(item, newName)
+                    }
+                    res.onSuccess {
+                        viewModel.showMessage("Renamed to '$newName'")
+                        reloadNonce++
+                    }.onFailure { err ->
+                        viewModel.showMessage(err.message ?: "Rename failed")
+                    }
+                }
+            }
+        )
+    }
+
+    detailsDeviceItem?.let { item ->
+        AlertDialog(
+            onDismissRequest = { detailsDeviceItem = null },
+            title = { Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Type: ${if (item.isDirectory) "Folder" else item.mimeType}")
+                    if (!item.isDirectory) {
+                        Text("Size: ${Formatters.formatBytes(item.sizeBytes)}")
+                    }
+                    Text("Modified: ${Formatters.formatDateTime(item.lastModifiedMs)}")
+                    Text(
+                        text = "Path: ${item.path}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { detailsDeviceItem = null }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
+    pendingDeleteDeviceItem?.let { item ->
+        ConfirmDeleteDialog(
+            title = "Delete '${item.name}'?",
+            message = if (item.isDirectory) {
+                "This folder and all files inside it will be permanently deleted from device storage."
+            } else {
+                "This file will be permanently deleted from device storage."
+            },
+            confirmLabel = "Delete",
+            onConfirm = {
+                pendingDeleteDeviceItem = null
+                scope.launch {
+                    val res = withContext(Dispatchers.IO) {
+                        DeviceStorageBrowser.deleteDeviceItem(item)
+                    }
+                    res.onSuccess {
+                        viewModel.showMessage("Deleted '${item.name}'")
+                        reloadNonce++
+                    }.onFailure { err ->
+                        viewModel.showMessage(err.message ?: "Could not delete item")
+                    }
+                }
+            },
+            onDismiss = { pendingDeleteDeviceItem = null }
+        )
+    }
+}
+
+@Composable
+private fun AllFilesPermissionPrompt(
+    onGrantAccess: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val glass = LocalLiquidGlass.current
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = if (glass.isDark) 0.dp else 1.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.size(68.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.FolderOpen,
+                            contentDescription = "All files access",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
                 }
                 Text(
-                    text = titleText,
-                    style = MaterialTheme.typography.titleLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    text = "Allow all files access",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center
                 )
-                IconButton(onClick = { viewModel.setViewMode(if (isGrid) "LIST" else "GRID") }) {
+                Text(
+                    text = "Grant access so Telefy can display and manage every folder and file in your internal storage.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(4.dp))
+                Button(
+                    onClick = onGrantAccess,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (glass.isDark) Color(0xFFF3F4F6) else TelefyInk,
+                        contentColor = if (glass.isDark) TelefyInk else Color.White
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("grant_all_files_access_button")
+                ) {
+                    Text(
+                        text = "Allow all files access",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyDeviceFolderState(modifier: Modifier = Modifier) {
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.size(72.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = if (isGrid) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
-                        contentDescription = "Toggle layout"
+                        imageVector = Icons.Outlined.FolderOpen,
+                        contentDescription = "Empty folder",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(32.dp)
                     )
                 }
-                Box {
-                    IconButton(onClick = { sortMenuExpanded = true }) {
-                        Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort")
-                    }
-                    DropdownMenu(expanded = sortMenuExpanded, onDismissRequest = { sortMenuExpanded = false }) {
-                        listOf("DATE" to "Date", "NAME" to "Name", "SIZE" to "Size", "TYPE" to "Type").forEach { (key, label) ->
-                            val active = state.settings.sortBy == key
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        if (active) "$label (${if (state.settings.sortAsc) "Asc" else "Desc"})" else label,
-                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                },
-                                onClick = {
-                                    sortMenuExpanded = false
-                                    val nextAsc = if (active) !state.settings.sortAsc else (key == "NAME")
-                                    viewModel.setSort(key, nextAsc)
-                                }
-                            )
-                        }
-                    }
-                }
             }
-
-            if (!isTrash && !isArchive && state.currentFolderId != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    BreadcrumbBar(
-                        breadcrumbs = state.breadcrumbs,
-                        onNavigateFolder = viewModel::openFolder,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = onPickUploadFiles) {
-                        Icon(Icons.Rounded.UploadFile, contentDescription = "Upload file")
-                    }
-                    IconButton(onClick = { showCreateFolderDialog = true }) {
-                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New subfolder")
-                    }
-                }
-            }
+            Text(
+                text = "This folder is empty",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground
+            )
         }
+    }
+}
 
-        // Multi-Select Action Bar
-        AnimatedVisibility(visible = state.isMultiSelectActive) {
-            Surface(
+@Composable
+private fun DeviceFileListCard(
+    item: DeviceFileItem,
+    showExtensions: Boolean,
+    isDark: Boolean,
+    onClick: () -> Unit,
+    onBackupToTelegram: () -> Unit,
+    onShare: () -> Unit,
+    onRename: () -> Unit,
+    onDetails: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val displayTitle = if (item.isDirectory) {
+        item.name
+    } else {
+        Formatters.formatDisplayFileName(item.name, showExtensions)
+    }
+    val subtitle = if (item.isDirectory) {
+        Formatters.formatShortDate(item.lastModifiedMs)
+    } else {
+        "${Formatters.formatBytes(item.sizeBytes)} • ${Formatters.formatShortDate(item.lastModifiedMs)}"
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = if (isDark) 0.dp else 0.5.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("device_item_${item.name}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Soft gray rounded square icon well matching Screenshot #6
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.primaryContainer
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "${state.selectedCount} selected",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.weight(1f)
+                if (!item.isDirectory && item.category == FileCategory.IMAGE) {
+                    AsyncImage(
+                        model = item.file,
+                        contentDescription = item.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
                     )
-                    IconButton(onClick = viewModel::selectAllVisible) {
-                        Icon(Icons.Rounded.SelectAll, contentDescription = "Select all")
-                    }
-                    if (!isTrash) {
-                        IconButton(onClick = { showBulkMoveDialog = true }) {
-                            Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = "Move")
-                        }
-                        IconButton(onClick = viewModel::starSelected) {
-                            Icon(Icons.Rounded.Star, contentDescription = "Favorite")
-                        }
-                        IconButton(onClick = viewModel::trashSelected) {
-                            Icon(Icons.Rounded.Delete, contentDescription = "Trash")
-                        }
-                    } else {
-                        IconButton(onClick = viewModel::restoreSelected) {
-                            Icon(Icons.Rounded.RestoreFromTrash, contentDescription = "Restore")
-                        }
-                        IconButton(onClick = viewModel::deletePermanentlySelected) {
-                            Icon(Icons.Rounded.DeleteForever, contentDescription = "Delete permanently")
-                        }
-                    }
-                    IconButton(onClick = viewModel::clearSelection) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Cancel")
-                    }
-                }
-            }
-        }
-
-        // Trash Empty Banner
-        if (isTrash && (state.visibleFolders.isNotEmpty() || state.visibleFiles.isNotEmpty())) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Items stay in Trash until emptied",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.weight(1f)
+                } else {
+                    Icon(
+                        imageVector = deviceItemIcon(item),
+                        contentDescription = item.name,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(24.dp)
                     )
-                    TextButton(onClick = viewModel::emptyTrash) {
-                        Text("Empty", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
-                    }
                 }
             }
-        }
 
-        // Main Scrollable Collections Grid
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val albumColumns = when {
-                maxWidth >= 840.dp -> 4
-                maxWidth >= 560.dp -> 3
-                else -> 2
+            Spacer(Modifier.width(14.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = displayTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Normal,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            val fileColumns = if (isGrid) albumColumns else 1
 
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(fileColumns),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // Google Photos Collections Home Header + 2x2 Quick Tiles + Utilities
-                if (isCollectionsHome) {
-                    item(span = { GridItemSpan(fileColumns) }) {
-                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            // 2x2 Quick Collection Cards
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    QuickCollectionPill(
-                                        icon = Icons.Rounded.Favorite,
-                                        iconTint = PhotosYellow,
-                                        title = "Favorites",
-                                        subtitle = "${state.favoritesCount} items",
-                                        onClick = { viewModel.openCollectionFilter(DriveFilter.STARRED) },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("collection_favorites")
-                                    )
-                                    QuickCollectionPill(
-                                        icon = Icons.Rounded.Lock,
-                                        iconTint = PhotosGreen,
-                                        title = "Locked Folder",
-                                        subtitle = "${state.vaultCount} encrypted",
-                                        onClick = { viewModel.selectTab(MainTab.VAULT) },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("collection_locked")
-                                    )
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    QuickCollectionPill(
-                                        icon = Icons.Rounded.Archive,
-                                        iconTint = PhotosBlue,
-                                        title = "Archive",
-                                        subtitle = "${state.archivedCount} items",
-                                        onClick = { viewModel.openCollectionFilter(DriveFilter.ARCHIVE) },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("collection_archive")
-                                    )
-                                    QuickCollectionPill(
-                                        icon = Icons.Rounded.Delete,
-                                        iconTint = PhotosRed,
-                                        title = "Trash",
-                                        subtitle = "${state.trashedCount} items",
-                                        onClick = { viewModel.openCollectionFilter(DriveFilter.TRASH) },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("collection_trash")
-                                    )
-                                }
-                            }
-
-                            // Utilities / Create horizontal pill row
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "Create & Tools",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    UtilityPillButton(
-                                        icon = Icons.Rounded.AutoAwesomeMosaic,
-                                        label = "Collage",
-                                        onClick = { viewModel.setShowCollageDialog(true) }
-                                    )
-                                    UtilityPillButton(
-                                        icon = Icons.Rounded.CreateNewFolder,
-                                        label = "New album",
-                                        onClick = { showCreateFolderDialog = true }
-                                    )
-                                    UtilityPillButton(
-                                        icon = Icons.Rounded.AddPhotoAlternate,
-                                        label = "Add photos",
-                                        onClick = onPickUploadPhotos
-                                    )
-                                    UtilityPillButton(
-                                        icon = Icons.Rounded.UploadFile,
-                                        label = "Upload file",
-                                        onClick = onPickUploadFiles
-                                    )
-                                    UtilityPillButton(
-                                        icon = Icons.Rounded.NoteAdd,
-                                        label = "New note",
-                                        onClick = { showCreateNoteDialog = true }
-                                    )
-                                    UtilityPillButton(
-                                        icon = Icons.Rounded.History,
-                                        label = "Activity",
-                                        onClick = { viewModel.setShowActivitySheet(true) }
-                                    )
-                                }
-                            }
-                        }
-                    }
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "More options",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
-
-                // Albums / Folders Section
-                if (state.visibleFolders.isNotEmpty()) {
-                    item(span = { GridItemSpan(fileColumns) }) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = if (isCollectionsHome) "Albums & Buckets" else "Subfolders",
-                                style = MaterialTheme.typography.titleLarge
-                            )
-                            TextButton(onClick = { showCreateFolderDialog = true }) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("New")
-                            }
-                        }
+                DeviceItemDropdownMenu(
+                    expanded = menuExpanded,
+                    isDirectory = item.isDirectory,
+                    onDismiss = { menuExpanded = false },
+                    onOpen = {
+                        menuExpanded = false
+                        onClick()
+                    },
+                    onBackupToTelegram = {
+                        menuExpanded = false
+                        onBackupToTelegram()
+                    },
+                    onShare = {
+                        menuExpanded = false
+                        onShare()
+                    },
+                    onRename = {
+                        menuExpanded = false
+                        onRename()
+                    },
+                    onDetails = {
+                        menuExpanded = false
+                        onDetails()
+                    },
+                    onDelete = {
+                        menuExpanded = false
+                        onDelete()
                     }
-                    items(state.visibleFolders, key = { "folder_${it.id}" }) { folder ->
-                        val coverEntity = state.folderCoverMap[folder.id]
-                        val coverFile = remember(coverEntity?.id, coverEntity?.thumbnailLocalPath) {
-                            coverEntity?.let { resolveDisplayThumbnailFile(chunksBaseDir, it) }
-                        }
-                        val count = state.folderItemCountMap[folder.id] ?: 0
-                        AlbumCoverCard(
-                            folder = folder,
-                            coverFile = coverFile,
-                            itemCount = count,
-                            isSelected = folder.id in state.selectedFolderIds,
-                            isTrashView = isTrash,
-                            onClick = {
-                                if (state.isMultiSelectActive) viewModel.toggleFolderSelection(folder.id)
-                                else if (!isTrash) viewModel.openFolder(folder.id)
-                            },
-                            onLongClick = { viewModel.toggleFolderSelection(folder.id) },
-                            onRename = { editingFolder = folder },
-                            onToggleStar = { viewModel.toggleFolderStar(folder) },
-                            onTrashOrRestore = {
-                                if (isTrash) viewModel.restoreSingleFolder(folder)
-                                else viewModel.trashSingleFolder(folder)
-                            },
-                            onDeletePermanently = {
-                                viewModel.clearSelection()
-                                viewModel.toggleFolderSelection(folder.id)
-                                viewModel.deletePermanentlySelected()
-                            }
-                        )
-                    }
-                }
-
-                // Files Section
-                if (state.visibleFiles.isNotEmpty()) {
-                    item(span = { GridItemSpan(fileColumns) }) {
-                        Text(
-                            text = if (isCollectionsHome) "Unfiled Items (${state.visibleFiles.size})" else "Items (${state.visibleFiles.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.padding(top = 6.dp)
-                        )
-                    }
-                    items(state.visibleFiles, key = { "file_${it.entity.id}" }) { file ->
-                        val selected = file.entity.id in state.selectedFileIds
-                        val thumbFile = remember(file.entity.id, file.entity.thumbnailLocalPath, file.entity.chunkCount) {
-                            if (file.category == FileCategory.IMAGE) {
-                                resolveDisplayThumbnailFile(chunksBaseDir, file.entity)
-                            } else null
-                        }
-                        FileCardItem(
-                            file = file,
-                            thumbnailFile = thumbFile,
-                            isGrid = isGrid,
-                            isSelected = selected,
-                            isTrashView = isTrash,
-                            onClick = {
-                                if (state.isMultiSelectActive) viewModel.toggleFileSelection(file.entity.id)
-                                else if (!isTrash) viewModel.openPreview(file, state.visibleFiles)
-                            },
-                            onLongClick = { viewModel.toggleFileSelection(file.entity.id) },
-                            onRename = { renamingFile = file },
-                            onToggleStar = { viewModel.toggleFileStar(file) },
-                            onMove = { movingSingleFile = file },
-                            onMoveToVault = { viewModel.moveFileToVault(file) },
-                            onExport = { onExportFile(file) },
-                            onTrashOrRestore = {
-                                if (isTrash) viewModel.restoreSingleFile(file)
-                                else viewModel.trashSingleFile(file)
-                            },
-                            onDeletePermanently = {
-                                viewModel.clearSelection()
-                                viewModel.toggleFileSelection(file.entity.id)
-                                viewModel.deletePermanentlySelected()
-                            }
-                        )
-                    }
-                } else if (!isCollectionsHome && state.visibleFolders.isEmpty()) {
-                    item(span = { GridItemSpan(fileColumns) }) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 48.dp, horizontal = 24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.img_cloud_empty),
-                                contentDescription = "Empty collection",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxWidth(0.75f)
-                                    .height(140.dp)
-                                    .clip(RoundedCornerShape(22.dp))
-                            )
-                            Text(
-                                text = when {
-                                    isTrash -> "Trash is empty"
-                                    isArchive -> "Archive is empty"
-                                    else -> "Nothing here yet"
-                                },
-                                style = MaterialTheme.typography.titleLarge
-                            )
-                            Text(
-                                text = when {
-                                    isTrash -> "Deleted photos and files stay here until permanently erased."
-                                    isArchive -> "Archive keeps items hidden from your main Photos timeline."
-                                    else -> "Upload photos, videos, notes, or large split files into this album."
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            if (!isTrash && !isArchive) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Button(onClick = onPickUploadPhotos, shape = CircleShape) {
-                                        Text("Add photos")
-                                    }
-                                    OutlinedButton(onClick = onPickUploadFiles, shape = CircleShape) {
-                                        Text("Upload file")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                )
             }
         }
     }
+}
 
-    if (showCreateFolderDialog) {
-        FolderEditorDialog(
-            title = "New Album / Bucket",
-            initialName = "",
-            initialColorKey = "cyan",
-            confirmLabel = "Create",
-            onDismiss = { showCreateFolderDialog = false },
-            onConfirm = { name, color ->
-                showCreateFolderDialog = false
-                viewModel.createFolder(name, color)
-            }
-        )
+@Composable
+private fun DeviceFileGridTile(
+    item: DeviceFileItem,
+    showExtensions: Boolean,
+    isDark: Boolean,
+    onClick: () -> Unit,
+    onBackupToTelegram: () -> Unit,
+    onShare: () -> Unit,
+    onRename: () -> Unit,
+    onDetails: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val displayTitle = if (item.isDirectory) {
+        item.name
+    } else {
+        Formatters.formatDisplayFileName(item.name, showExtensions)
     }
 
-    editingFolder?.let { folder ->
-        FolderEditorDialog(
-            title = "Edit Album",
-            initialName = folder.name,
-            initialColorKey = folder.colorKey,
-            confirmLabel = "Save",
-            onDismiss = { editingFolder = null },
-            onConfirm = { name, color ->
-                editingFolder = null
-                viewModel.renameFolder(folder, name, color)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag("device_grid_item_${item.name}"),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = if (isDark) 0.dp else 0.5.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+        ) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                if (!item.isDirectory && item.category == FileCategory.IMAGE) {
+                    AsyncImage(
+                        model = item.file,
+                        contentDescription = item.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = deviceItemIcon(item),
+                            contentDescription = item.name,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                }
+                Box(modifier = Modifier.align(Alignment.TopEnd)) {
+                    IconButton(onClick = { menuExpanded = true }) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "More options",
+                            tint = if (!item.isDirectory && item.category == FileCategory.IMAGE) {
+                                Color.White
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    DeviceItemDropdownMenu(
+                        expanded = menuExpanded,
+                        isDirectory = item.isDirectory,
+                        onDismiss = { menuExpanded = false },
+                        onOpen = {
+                            menuExpanded = false
+                            onClick()
+                        },
+                        onBackupToTelegram = {
+                            menuExpanded = false
+                            onBackupToTelegram()
+                        },
+                        onShare = {
+                            menuExpanded = false
+                            onShare()
+                        },
+                        onRename = {
+                            menuExpanded = false
+                            onRename()
+                        },
+                        onDetails = {
+                            menuExpanded = false
+                            onDetails()
+                        },
+                        onDelete = {
+                            menuExpanded = false
+                            onDelete()
+                        }
+                    )
+                }
             }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = displayTitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onBackground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 4.dp)
         )
+    }
+}
+
+@Composable
+private fun DeviceItemDropdownMenu(
+    expanded: Boolean,
+    isDirectory: Boolean,
+    onDismiss: () -> Unit,
+    onOpen: () -> Unit,
+    onBackupToTelegram: () -> Unit,
+    onShare: () -> Unit,
+    onRename: () -> Unit,
+    onDetails: () -> Unit,
+    onDelete: () -> Unit
+) {
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        DropdownMenuItem(
+            text = { Text("Open") },
+            leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
+            onClick = onOpen
+        )
+        if (!isDirectory) {
+            DropdownMenuItem(
+                text = { Text("Backup to Telegram") },
+                leadingIcon = { Icon(Icons.Outlined.CloudUpload, contentDescription = null) },
+                onClick = onBackupToTelegram
+            )
+            DropdownMenuItem(
+                text = { Text("Share") },
+                leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                onClick = onShare
+            )
+        }
+        DropdownMenuItem(
+            text = { Text("Rename") },
+            leadingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, contentDescription = null) },
+            onClick = onRename
+        )
+        DropdownMenuItem(
+            text = { Text("Details") },
+            leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
+            onClick = onDetails
+        )
+        DropdownMenuItem(
+            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+            leadingIcon = {
+                Icon(
+                    Icons.Outlined.DeleteOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            onClick = onDelete
+        )
+    }
+}
+
+private fun deviceItemIcon(item: DeviceFileItem): ImageVector {
+    if (item.isDirectory) return Icons.Outlined.Folder
+    return when (item.category) {
+        FileCategory.VIDEO -> Icons.Outlined.VideoFile
+        FileCategory.AUDIO -> Icons.Outlined.AudioFile
+        FileCategory.PDF -> Icons.Outlined.PictureAsPdf
+        FileCategory.TEXT -> Icons.Outlined.Description
+        FileCategory.APP -> Icons.Outlined.Android
+        FileCategory.ARCHIVE -> Icons.Outlined.FolderZip
+        else -> Icons.Outlined.InsertDriveFile
+    }
+}
+
+@Composable
+private fun FilteredCloudCollectionView(
+    state: TelefyUiState,
+    viewModel: TelefyViewModel,
+    onExportFile: (DisplayFile) -> Unit,
+    onOpenSort: () -> Unit
+) {
+    val context = LocalContext.current
+    val chunksBaseDir = remember(context) { File(context.filesDir, "chunks") }
+    val glass = LocalLiquidGlass.current
+    val circleBg = if (glass.isDark) Color(0xFFF3F4F6) else TelefyInk
+    val circleFg = if (glass.isDark) TelefyInk else Color.White
+
+    var renamingFile by remember { mutableStateOf<DisplayFile?>(null) }
+    var movingSingleFile by remember { mutableStateOf<DisplayFile?>(null) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                onClick = { viewModel.setDriveFilter(DriveFilter.ALL) },
+                shape = CircleShape,
+                color = circleBg,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("collection_back_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back to Internal Storage",
+                        tint = circleFg,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+            }
+            Text(
+                text = state.driveFilter.label,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Normal,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                onClick = onOpenSort,
+                shape = CircleShape,
+                color = circleBg,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Sort,
+                        contentDescription = "Sort",
+                        tint = circleFg,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+            }
+        }
+
+        if (state.visibleFiles.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = 112.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "No matching items yet",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 116.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(state.visibleFiles, key = { "cloud_${it.entity.id}" }) { file ->
+                    val thumbFile = remember(file.entity.id, file.entity.thumbnailLocalPath, file.entity.chunkCount) {
+                        if (file.category == FileCategory.IMAGE) {
+                            resolveDisplayThumbnailFile(chunksBaseDir, file.entity)
+                        } else null
+                    }
+                    FileCardItem(
+                        file = file,
+                        thumbnailFile = thumbFile,
+                        isGrid = false,
+                        isSelected = file.entity.id in state.selectedFileIds,
+                        isTrashView = state.driveFilter == DriveFilter.TRASH,
+                        showFileExtensions = state.settings.showFileExtensions,
+                        onClick = { viewModel.openPreview(file, state.visibleFiles) },
+                        onLongClick = { viewModel.toggleFileSelection(file.entity.id) },
+                        onRename = { renamingFile = file },
+                        onToggleStar = { viewModel.toggleFileStar(file) },
+                        onMove = { movingSingleFile = file },
+                        onMoveToVault = { viewModel.moveFileToVault(file) },
+                        onExport = { onExportFile(file) },
+                        onTrashOrRestore = { viewModel.deleteOrTrashFile(file) },
+                        onDeletePermanently = { viewModel.deleteSingleFilePermanently(file) }
+                    )
+                }
+            }
+        }
     }
 
     renamingFile?.let { file ->
@@ -681,228 +1229,6 @@ fun DriveScreen(
                 movingSingleFile = null
                 viewModel.moveSingleFileToFolder(file, targetId)
             }
-        )
-    }
-
-    if (showBulkMoveDialog) {
-        MoveToFolderDialog(
-            folders = state.allFolders,
-            onDismiss = { showBulkMoveDialog = false },
-            onSelectFolder = { targetId ->
-                showBulkMoveDialog = false
-                viewModel.moveSelectedToFolder(targetId)
-            }
-        )
-    }
-
-    if (showCreateNoteDialog) {
-        CreateNoteDialog(
-            onDismiss = { showCreateNoteDialog = false },
-            onCreate = { name, content ->
-                showCreateNoteDialog = false
-                viewModel.createTextDocument(name, content, toVault = false)
-            }
-        )
-    }
-}
-
-@Composable
-private fun QuickCollectionPill(
-    icon: ImageVector,
-    iconTint: Color,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        modifier = modifier
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = title,
-                tint = iconTint,
-                modifier = Modifier.size(22.dp)
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun UtilityPillButton(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit
-) {
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun AlbumCoverCard(
-    folder: FolderEntity,
-    coverFile: File?,
-    itemCount: Int,
-    isSelected: Boolean,
-    isTrashView: Boolean,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-    onRename: () -> Unit,
-    onToggleStar: () -> Unit,
-    onTrashOrRestore: () -> Unit,
-    onDeletePermanently: () -> Unit
-) {
-    var menuExpanded by remember { mutableStateOf(false) }
-    val accent = FolderColor.fromKey(folder.colorKey).color
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .testTag("folder_card_${folder.id}")
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(18.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center
-        ) {
-            if (coverFile != null) {
-                AsyncImage(
-                    model = coverFile,
-                    contentDescription = folder.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(accent.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Folder,
-                        contentDescription = folder.name,
-                        tint = accent,
-                        modifier = Modifier.size(48.dp)
-                    )
-                }
-            }
-
-            if (isSelected) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
-                )
-            }
-
-            if (folder.isStarred) {
-                Icon(
-                    imageVector = Icons.Rounded.Star,
-                    contentDescription = "Favorite album",
-                    tint = PhotosYellow,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(10.dp)
-                        .size(18.dp)
-                )
-            }
-
-            Box(modifier = Modifier.align(Alignment.TopEnd)) {
-                IconButton(onClick = { menuExpanded = true }) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "Album options",
-                        tint = if (coverFile != null) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                    if (!isTrashView) {
-                        DropdownMenuItem(
-                            text = { Text("Rename & color") },
-                            onClick = { menuExpanded = false; onRename() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (folder.isStarred) "Unfavorite" else "Favorite album") },
-                            onClick = { menuExpanded = false; onToggleStar() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Move to Trash") },
-                            onClick = { menuExpanded = false; onTrashOrRestore() }
-                        )
-                    } else {
-                        DropdownMenuItem(
-                            text = { Text("Restore") },
-                            onClick = { menuExpanded = false; onTrashOrRestore() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Delete permanently", color = MaterialTheme.colorScheme.error) },
-                            onClick = { menuExpanded = false; onDeletePermanently() }
-                        )
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = folder.name,
-            style = MaterialTheme.typography.titleSmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = "$itemCount ${if (itemCount == 1) "item" else "items"}",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }

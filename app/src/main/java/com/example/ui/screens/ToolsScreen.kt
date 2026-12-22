@@ -31,11 +31,14 @@ import androidx.compose.material.icons.outlined.FileCopy
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Splitscreen
 import androidx.compose.material.icons.outlined.Unarchive
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +63,7 @@ import com.example.ui.theme.TelefyCharcoalTrack
 import com.example.ui.utils.Formatters
 import com.example.ui.viewmodel.DriveFilter
 import com.example.ui.viewmodel.MainTab
+import com.example.ui.viewmodel.SubScreen
 import com.example.ui.viewmodel.TelefyUiState
 import com.example.ui.viewmodel.TelefyViewModel
 
@@ -252,8 +256,12 @@ fun ToolsScreen(
                         ToolRowItem(
                             icon = Icons.Outlined.FileCopy,
                             title = "Duplicates",
-                            subtitle = if (duplicateCount > 0) "$duplicateCount identical copies detected" else "Checked automatically via SHA-256",
-                            onClick = { viewModel.setShowStorageSheet(true) },
+                            subtitle = if (state.duplicateGroups.isNotEmpty()) {
+                                "${state.duplicateGroups.size} sets · ${Formatters.formatBytes(state.duplicateReclaimableBytes)} reclaimable"
+                            } else {
+                                "Checked automatically via SHA-256"
+                            },
+                            onClick = { viewModel.openSubScreen(SubScreen.DUPLICATES) },
                             tag = "tools_duplicates"
                         )
                         HorizontalDivider(
@@ -279,7 +287,7 @@ fun ToolsScreen(
                             icon = Icons.Outlined.DeleteOutline,
                             title = "Recycle bin",
                             subtitle = if (state.trashedCount > 0) "${state.trashedCount} item(s) · Restore or delete" else "Restore or permanently delete",
-                            onClick = { viewModel.openCollectionFilter(DriveFilter.TRASH) },
+                            onClick = { viewModel.openSubScreen(SubScreen.RECYCLE_BIN) },
                             tag = "tools_recycle_bin"
                         )
                     }
@@ -309,6 +317,28 @@ fun ToolsScreen(
                             subtitle = "Browse synced & imported files",
                             onClick = { viewModel.openCollectionFilter(DriveFilter.ALL) },
                             tag = "tools_downloads"
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            modifier = Modifier.padding(horizontal = 20.dp)
+                        )
+                        ToolRowItem(
+                            icon = Icons.Outlined.VisibilityOff,
+                            title = "Hidden files",
+                            subtitle = "Dot-files and hidden folders",
+                            onClick = { viewModel.openSubScreen(SubScreen.HIDDEN_FILES) },
+                            tag = "tools_hidden_files"
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            modifier = Modifier.padding(horizontal = 20.dp)
+                        )
+                        ToolRowItem(
+                            icon = Icons.Outlined.PhoneAndroid,
+                            title = "Apps",
+                            subtitle = "Installed apps, info and APK sharing",
+                            onClick = { viewModel.openSubScreen(SubScreen.APPS) },
+                            tag = "tools_apps"
                         )
                         HorizontalDivider(
                             color = MaterialTheme.colorScheme.outlineVariant,
@@ -397,6 +427,17 @@ fun ToolsScreen(
                             subtitle = "Save diagnostic log as .txt file",
                             onClick = onExportLogs,
                             tag = "tools_export_logs"
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            modifier = Modifier.padding(horizontal = 20.dp)
+                        )
+                        ToolRowItem(
+                            icon = Icons.Outlined.Settings,
+                            title = "Settings",
+                            subtitle = "Themes, transfers, security and storage",
+                            onClick = { viewModel.openSubScreen(SubScreen.SETTINGS) },
+                            tag = "tools_settings"
                         )
                         HorizontalDivider(
                             color = MaterialTheme.colorScheme.outlineVariant,
