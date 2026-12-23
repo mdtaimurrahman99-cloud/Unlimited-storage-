@@ -99,7 +99,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import coil.compose.AsyncImage
+import com.example.data.local.DeviceAudioItem
 import com.example.data.local.DeviceFileItem
+import com.example.data.local.DeviceMediaStoreLoader
 import com.example.data.local.DeviceStorageBrowser
 import com.example.ui.components.ConfirmDeleteDialog
 import com.example.ui.components.FileCardItem
@@ -145,6 +147,7 @@ fun DriveScreen(
     var renamingDeviceItem by remember { mutableStateOf<DeviceFileItem?>(null) }
     var detailsDeviceItem by remember { mutableStateOf<DeviceFileItem?>(null) }
     var pendingDeleteDeviceItem by remember { mutableStateOf<DeviceFileItem?>(null) }
+    var activeMediaPlayer by remember { mutableStateOf<PlayableMediaRequest?>(null) }
 
     // Filtered library mode is only used when Home/Tools jumps straight to a cloud filter
     val isDeviceBrowserMode = state.driveFilter == DriveFilter.ALL && state.currentFolderId == null
@@ -393,11 +396,35 @@ fun DriveScreen(
                 }
 
                 val onItemClick: (DeviceFileItem) -> Unit = { item ->
-                    if (item.isDirectory) {
-                        currentDir = item.file
-                    } else {
-                        DeviceStorageBrowser.openFileWithSystem(context, item).onFailure {
-                            viewModel.showMessage("No app found to open '${item.name}'")
+                    when {
+                        item.isDirectory -> currentDir = item.file
+                        item.category == FileCategory.VIDEO || item.category == FileCategory.AUDIO -> {
+                            val isVideo = item.category == FileCategory.VIDEO
+                            val siblings = deviceItems.filter { !it.isDirectory && it.category == item.category }
+                            val playlist = siblings.map { sib ->
+                                PlayableMediaRequest(
+                                    uri = Uri.fromFile(sib.file),
+                                    title = sib.name,
+                                    subtitle = currentDir.name,
+                                    mimeType = sib.mimeType,
+                                    isVideo = isVideo
+                                )
+                            }
+                            val idx = siblings.indexOfFirst { it.path == item.path }.coerceAtLeast(0)
+                            activeMediaPlayer = PlayableMediaRequest(
+                                uri = Uri.fromFile(item.file),
+                                title = item.name,
+                                subtitle = currentDir.name,
+                                mimeType = item.mimeType,
+                                isVideo = isVideo,
+                                playlist = playlist,
+                                initialIndex = idx
+                            )
+                        }
+                        else -> {
+                            DeviceStorageBrowser.openFileWithSystem(context, item).onFailure {
+                                viewModel.showMessage("No app found to open '${item.name}'")
+                            }
                         }
                     }
                 }
@@ -680,6 +707,13 @@ fun DriveScreen(
                 }
             },
             onDismiss = { pendingDeleteDeviceItem = null }
+        )
+    }
+
+    activeMediaPlayer?.let { req ->
+        DeviceMediaPlayerDialog(
+            request = req,
+            onClose = { activeMediaPlayer = null }
         )
     }
 }
@@ -1111,6 +1145,25 @@ private fun FilteredCloudCollectionView(
 
     var renamingFile by remember { mutableStateOf<DisplayFile?>(null) }
     var movingSingleFile by remember { mutableStateOf<DisplayFile?>(null) }
+    val isAudioView = state.driveFilter == DriveFilter.AUDIO
+    var hasAudioAccess by remember { mutableStateOf(DeviceMediaStoreLoader.hasAudioPermission(context)) }
+    var deviceAudio by remember { mutableStateOf<List<DeviceAudioItem>>(emptyList()) }
+    var loadingAudio by remember { mutableStateOf(false) }
+    var activeAudioPlayer by remember { mutableStateOf<PlayableMediaRequest?>(null) }
+
+    val audioPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasAudioAccess = granted || DeviceMediaStoreLoader.hasAudioPermission(context)
+    }
+
+    LaunchedEffect(isAudioView, hasAudioAccess, state.settings.sortAsc) {
+        if (isAudioView && hasAudioAccess) {
+            loadingAudio = true
+            deviceAudio = DeviceMediaStoreLoader.loadDeviceAudio(context, sortAsc = state.settings.sortAsc)
+            loadingAudio = false
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -1138,7 +1191,7 @@ private fun FilteredCloudCollectionView(
                 }
             }
             Text(
-                text = state.driveFilter.label,
+                text = if (isAudioView) "Music" else state.driveFilter.label,
                 fontSize = 26.sp,
                 fontWeight = FontWeight.Normal,
                 color = MaterialTheme.colorScheme.onBackground,
@@ -1163,7 +1216,58 @@ private fun FilteredCloudCollectionView(
             }
         }
 
-        if (state.visibleFiles.isEmpty()) {
+        if (isAudioView && !hasAudioAccess && state.visibleFiles.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 112.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AudioFile,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Text(
+                            text = "Allow music & audio access",
+                            style = MaterialTheme.typography.titleLarge,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "Grant audio permission to browse and play songs stored on your device.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        Button(
+                            onClick = {
+                                audioPermLauncher.launch(DeviceMediaStoreLoader.requiredAudioPermission())
+                            },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = circleBg,
+                                contentColor = circleFg
+                            ),
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Text("Allow music access")
+                        }
+                    }
+                }
+            }
+        } else if (state.visibleFiles.isEmpty() && (!isAudioView || (deviceAudio.isEmpty() && !loadingAudio))) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1171,7 +1275,7 @@ private fun FilteredCloudCollectionView(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "No matching items yet",
+                    text = if (isAudioView) "No music files found yet" else "No matching items yet",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1181,6 +1285,124 @@ private fun FilteredCloudCollectionView(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 116.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (isAudioView && loadingAudio && deviceAudio.isEmpty()) {
+                    item(key = "audio_loading") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                    }
+                }
+                if (isAudioView && deviceAudio.isNotEmpty()) {
+                    item(key = "device_music_header") {
+                        Text(
+                            text = "On this device (${deviceAudio.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
+                    }
+                    items(deviceAudio, key = { "dev_audio_${it.id}" }) { track ->
+                        Surface(
+                            onClick = {
+                                val playlist = deviceAudio.map { item ->
+                                    PlayableMediaRequest(
+                                        uri = item.uri,
+                                        title = item.title,
+                                        subtitle = item.artist,
+                                        mimeType = item.mimeType,
+                                        isVideo = false
+                                    )
+                                }
+                                val idx = deviceAudio.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                                activeAudioPlayer = PlayableMediaRequest(
+                                    uri = track.uri,
+                                    title = track.title,
+                                    subtitle = track.artist,
+                                    mimeType = track.mimeType,
+                                    isVideo = false,
+                                    playlist = playlist,
+                                    initialIndex = idx
+                                )
+                            },
+                            shape = RoundedCornerShape(22.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("device_audio_${track.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.AudioFile,
+                                        contentDescription = track.title,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = track.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val durText = if (track.durationMs > 0L) {
+                                        " · ${DeviceMediaStoreLoader.formatDuration(track.durationMs)}"
+                                    } else ""
+                                    Text(
+                                        text = "${track.artist}$durText",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (!state.settings.isTelegramConfigured) {
+                                            viewModel.showMessage("Connect Telegram in Cloud tab first")
+                                        } else {
+                                            viewModel.uploadFiles(listOf(track.uri), toVault = false)
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CloudUpload,
+                                        contentDescription = "Back up ${track.title} to Telegram",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (state.visibleFiles.isNotEmpty()) {
+                        item(key = "cloud_music_header") {
+                            Text(
+                                text = "In cloud library (${state.visibleFiles.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 2.dp)
+                            )
+                        }
+                    }
+                }
                 items(state.visibleFiles, key = { "cloud_${it.entity.id}" }) { file ->
                     val thumbFile = remember(file.entity.id, file.entity.thumbnailLocalPath, file.entity.chunkCount) {
                         if (file.category == FileCategory.IMAGE) {
@@ -1207,6 +1429,13 @@ private fun FilteredCloudCollectionView(
                 }
             }
         }
+    }
+
+    activeAudioPlayer?.let { req ->
+        DeviceMediaPlayerDialog(
+            request = req,
+            onClose = { activeAudioPlayer = null }
+        )
     }
 
     renamingFile?.let { file ->

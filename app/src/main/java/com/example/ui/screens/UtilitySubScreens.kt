@@ -11,6 +11,8 @@ import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoDelete
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
@@ -839,6 +842,8 @@ private data class InstalledAppEntry(
 fun InstalledAppsScreen(
     onBack: () -> Unit,
     onShowMessage: (String) -> Unit,
+    isCloudConnected: Boolean = false,
+    onUploadApk: (Uri) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -846,6 +851,19 @@ fun InstalledAppsScreen(
     val scope = rememberCoroutineScope()
     var apps by remember { mutableStateOf<List<InstalledAppEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var uploadingPkg by remember { mutableStateOf<String?>(null) }
+
+    val apkPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onUploadApk(uri)
+            onShowMessage(
+                if (isCloudConnected) "Uploading APK to Telegram Cloud…"
+                else "Added APK to local library (connect Telegram to sync)"
+            )
+        }
+    }
 
     LaunchedEffect(Unit) {
         apps = withContext(Dispatchers.IO) {
@@ -865,6 +883,51 @@ fun InstalledAppsScreen(
             subtitle = if (loading) "Loading apps…" else "${apps.size} launchable apps",
             onBack = onBack
         )
+
+        Surface(
+            onClick = { apkPickerLauncher.launch(arrayOf("application/vnd.android.package-archive", "*/*")) },
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp)
+                .testTag("pick_apk_file_button")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CloudUpload,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Upload APK file from storage",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = if (isCloudConnected) "Send straight to your Telegram Bot channel" else "Save locally or connect a Telegram Bot to sync",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
 
         when {
             loading -> {
@@ -955,6 +1018,38 @@ fun InstalledAppsScreen(
                                     )
                                 }
                                 IconButton(
+                                    enabled = uploadingPkg != app.packageName,
+                                    onClick = {
+                                        uploadingPkg = app.packageName
+                                        scope.launch {
+                                            val res = prepareApkUploadFile(context, app)
+                                            uploadingPkg = null
+                                            res.onSuccess { dest ->
+                                                onUploadApk(Uri.fromFile(dest))
+                                                onShowMessage(
+                                                    if (isCloudConnected) "Uploading ${app.label} APK to Telegram…"
+                                                    else "Saved ${app.label} APK to library (connect Telegram to sync)"
+                                                )
+                                            }.onFailure { err ->
+                                                onShowMessage(err.localizedMessage ?: "Could not read APK file")
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("upload_app_apk_${app.packageName}")
+                                ) {
+                                    if (uploadingPkg == app.packageName) {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Outlined.CloudUpload,
+                                            contentDescription = "Upload ${app.label} APK to Cloud"
+                                        )
+                                    }
+                                }
+                                IconButton(
                                     onClick = {
                                         runCatching {
                                             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
@@ -1031,6 +1126,21 @@ private fun drawableToBitmap(drawable: Drawable): Bitmap {
     drawable.draw(canvas)
     return bmp
 }
+
+private suspend fun prepareApkUploadFile(context: Context, app: InstalledAppEntry): Result<File> =
+    withContext(Dispatchers.IO) {
+        runCatching {
+            val src = File(app.sourceDir)
+            require(src.exists() && src.canRead()) { "APK file cannot be read on this device." }
+            val outDir = File(context.cacheDir, "apk_uploads").apply { mkdirs() }
+            val safeName = app.label.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { app.packageName }
+            val dest = File(outDir, "${safeName}_v${app.versionName}.apk")
+            src.inputStream().use { input ->
+                dest.outputStream().use { output -> input.copyTo(output, bufferSize = 64 * 1024) }
+            }
+            dest
+        }
+    }
 
 private suspend fun shareAppApk(context: Context, app: InstalledAppEntry): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {

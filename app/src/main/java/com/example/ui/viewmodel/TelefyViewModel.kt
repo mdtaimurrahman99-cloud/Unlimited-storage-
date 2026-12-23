@@ -244,17 +244,9 @@ class TelefyViewModel(
 
     init {
         viewModelScope.launch {
-            repository.accountAuthState.collect { auth ->
-                if (auth is TelegramAccountAuthState.Ready) {
-                    repository.persistTelegramAccountReady(auth)
-                }
-            }
-        }
-        viewModelScope.launch {
             repository.ensureSeededWorkspace()
             val settings = repository.settingsFlow.first()
             TelefyWorkScheduler.schedulePeriodicJobs(appContext, settings)
-            repository.restoreTelegramAccountIfSaved()
             refreshFreeSpaceSummary()
             refreshPreviewCacheBytes()
             runAutomaticSyncCycle(silent = true)
@@ -275,10 +267,7 @@ class TelefyViewModel(
         if (settings.isBotApiConfigured && settings.autoSyncTelegramOnOpen) {
             syncFromTelegramChannel(silent = silent)
         }
-        if (settings.isAccountConfigured && settings.autoSyncTelegramOnOpen && repository.accountClient.isReady) {
-            syncFromSavedMessages(silent = silent)
-        }
-        if (settings.isTelegramConfigured && settings.autoBackupEnabled) {
+        if (settings.isBotApiConfigured && settings.autoBackupEnabled) {
             val hasPending = uiState.value.pendingBackupCount > 0
             if (hasPending && !_backupAllState.value.isRunning) {
                 backupAllPhotos(silent = silent)
@@ -1551,11 +1540,14 @@ class TelefyViewModel(
     fun saveTelegramCredentials(token: String, chatId: String, customBaseUrl: String = "") {
         viewModelScope.launch {
             repository.setTelegramCredentials(token, chatId, customBaseUrl)
+            val configured = token.isNotBlank() && chatId.isNotBlank()
+            if (configured) {
+                repository.setCloudBackendMode(UserSettings.MODE_BOT_API)
+            }
             val updated = repository.settingsFlow.first()
             TelefyWorkScheduler.schedulePeriodicJobs(appContext, updated)
-            val configured = token.isNotBlank() && chatId.isNotBlank()
             showMessage(
-                if (configured) "Telegram connected (encrypted) — checking channel..."
+                if (configured) "Telegram Bot connected (encrypted) — checking channel..."
                 else "Switched to Local Room Storage"
             )
             if (configured) {
@@ -1784,10 +1776,17 @@ class TelefyViewModel(
         }
     }
 
+    fun startTelegramAccountLogin() {
+        viewModelScope.launch {
+            val res = repository.startTelegramAccountLogin()
+            res.onFailure { showMessage(it.localizedMessage ?: "Failed to start Telegram login") }
+        }
+    }
+
     fun startTelegramAccountLogin(apiIdText: String, apiHash: String) {
         val apiId = apiIdText.trim().toIntOrNull() ?: 0
         if (apiId <= 0 || apiHash.trim().length < 8) {
-            showMessage("Enter valid API ID (number) and API Hash from my.telegram.org")
+            showMessage("Telegram app keys are not configured. Set TELEGRAM_API_ID and TELEGRAM_API_HASH in AI Studio Secrets.")
             return
         }
         viewModelScope.launch {

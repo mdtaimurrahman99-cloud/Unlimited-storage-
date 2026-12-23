@@ -129,6 +129,7 @@ fun GalleryScreen(
     var viewerInitialIndex by remember { mutableIntStateOf(0) }
     var showViewer by remember { mutableStateOf(false) }
     var pendingDeleteMedia by remember { mutableStateOf<DeviceMediaItem?>(null) }
+    var activeVideoPlayer by remember { mutableStateOf<PlayableMediaRequest?>(null) }
 
     val mediaPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -507,9 +508,25 @@ fun GalleryScreen(
             initialIndex = viewerInitialIndex,
             onClose = { showViewer = false },
             onOpenVideo = { media ->
-                DeviceMediaStoreLoader.openMediaWithSystem(context, media).onFailure {
-                    viewModel.showMessage("No video player found")
+                val videoPlaylist = viewerItems.filter { it.isVideo }.map {
+                    PlayableMediaRequest(
+                        uri = it.uri,
+                        title = it.name,
+                        subtitle = it.bucketName.ifBlank { "Device video" },
+                        mimeType = it.mimeType,
+                        isVideo = true
+                    )
                 }
+                val startIdx = viewerItems.filter { it.isVideo }.indexOfFirst { it.id == media.id }.coerceAtLeast(0)
+                activeVideoPlayer = PlayableMediaRequest(
+                    uri = media.uri,
+                    title = media.name,
+                    subtitle = media.bucketName.ifBlank { "Device video" },
+                    mimeType = media.mimeType,
+                    isVideo = true,
+                    playlist = videoPlaylist,
+                    initialIndex = startIdx
+                )
             },
             onShare = { media ->
                 DeviceMediaStoreLoader.shareMediaItem(context, media).onFailure {
@@ -559,6 +576,13 @@ fun GalleryScreen(
                 }
             },
             onDismiss = { pendingDeleteMedia = null }
+        )
+    }
+
+    activeVideoPlayer?.let { req ->
+        DeviceMediaPlayerDialog(
+            request = req,
+            onClose = { activeVideoPlayer = null }
         )
     }
 }
@@ -889,18 +913,9 @@ private fun CloudPhotosGridContent(
                                     style = MaterialTheme.typography.bodyMedium,
                                     modifier = Modifier.weight(1f)
                                 )
-                                if (state.settings.isTelegramConfigured) {
+                                if (state.settings.isBotApiConfigured) {
                                     IconButton(
-                                        onClick = {
-                                            if (state.settings.usesSavedMessagesUpload) {
-                                                viewModel.syncFromSavedMessages(silent = false)
-                                            }
-                                            if (state.settings.isBotApiConfigured &&
-                                                (state.settings.usesBotApiUpload || !state.settings.usesSavedMessagesUpload)
-                                            ) {
-                                                viewModel.syncFromTelegramChannel(silent = false)
-                                            }
-                                        }
+                                        onClick = { viewModel.syncFromTelegramChannel(silent = false) }
                                     ) {
                                         Icon(Icons.Outlined.CloudSync, contentDescription = "Sync from Telegram")
                                     }

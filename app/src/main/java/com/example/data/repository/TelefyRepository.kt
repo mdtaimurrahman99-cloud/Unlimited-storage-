@@ -1588,10 +1588,18 @@ class TelefyRepository(
     // Telegram Account (Saved Messages / TDLib) Helpers
     suspend fun restoreTelegramAccountIfSaved() = withContext(Dispatchers.IO) {
         val settings = prefs.settingsFlow.first()
-        val apiId = settings.telegramApiId.toIntOrNull() ?: 0
-        if (apiId > 0 && settings.telegramApiHash.isNotBlank()) {
-            accountClient.restoreIfSessionExists(apiId, settings.telegramApiHash)
+        val apiId = com.example.data.telegram.TelegramBuildCredentials.resolveApiId(savedFallback = settings.telegramApiId)
+        val apiHash = com.example.data.telegram.TelegramBuildCredentials.resolveApiHash(savedFallback = settings.telegramApiHash)
+        if (apiId > 0 && apiHash.isNotBlank()) {
+            accountClient.restoreIfSessionExists(apiId, apiHash)
         }
+    }
+
+    suspend fun startTelegramAccountLogin(): Result<Unit> {
+        val settings = prefs.settingsFlow.first()
+        val apiId = com.example.data.telegram.TelegramBuildCredentials.resolveApiId(savedFallback = settings.telegramApiId)
+        val apiHash = com.example.data.telegram.TelegramBuildCredentials.resolveApiHash(savedFallback = settings.telegramApiHash)
+        return accountClient.start(apiId, apiHash)
     }
 
     suspend fun startTelegramAccountLogin(apiId: Int, apiHash: String): Result<Unit> {
@@ -1658,9 +1666,10 @@ class TelefyRepository(
             )
         }
         if (!accountClient.isReady) {
-            val apiId = settings.telegramApiId.toIntOrNull() ?: 0
-            if (apiId > 0 && settings.telegramApiHash.isNotBlank()) {
-                accountClient.restoreIfSessionExists(apiId, settings.telegramApiHash)
+            val apiId = com.example.data.telegram.TelegramBuildCredentials.resolveApiId(savedFallback = settings.telegramApiId)
+            val apiHash = com.example.data.telegram.TelegramBuildCredentials.resolveApiHash(savedFallback = settings.telegramApiHash)
+            if (apiId > 0 && apiHash.isNotBlank()) {
+                accountClient.restoreIfSessionExists(apiId, apiHash)
             }
             if (!accountClient.isReady) {
                 return@withContext Result.failure(

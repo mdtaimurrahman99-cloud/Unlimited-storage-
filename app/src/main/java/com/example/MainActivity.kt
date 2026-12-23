@@ -14,10 +14,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -73,14 +77,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
@@ -442,7 +456,8 @@ fun TelefyRootApp(
                                     galleryPickerLauncher.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                                     )
-                                }
+                                },
+                                onPickAnyFile = { driveUploadLauncher.launch(arrayOf("*/*")) }
                             )
                         }
 
@@ -484,6 +499,7 @@ fun TelefyRootApp(
                         SubScreen.CONNECT_TELEGRAM -> ConnectTelegramScreen(
                             state = state,
                             viewModel = viewModel,
+                            onPickAnyFile = { driveUploadLauncher.launch(arrayOf("*/*")) },
                             onBack = viewModel::closeSubScreen
                         )
                         SubScreen.DUPLICATES -> DuplicatesScreen(
@@ -503,7 +519,11 @@ fun TelefyRootApp(
                         )
                         SubScreen.APPS -> InstalledAppsScreen(
                             onBack = viewModel::closeSubScreen,
-                            onShowMessage = viewModel::showMessage
+                            onShowMessage = viewModel::showMessage,
+                            isCloudConnected = state.settings.isTelegramConfigured,
+                            onUploadApk = { apkUri ->
+                                viewModel.uploadFiles(listOf(apkUri), toVault = false)
+                            }
                         )
                         SubScreen.NONE -> Unit
                     }
@@ -615,6 +635,12 @@ private fun isTabHighlighted(currentTab: MainTab, dockTab: MainTab): Boolean = w
     else -> false
 }
 
+internal fun computeDockSlotIndex(offsetX: Float, totalWidth: Float, slotCount: Int): Int {
+    if (slotCount <= 0 || totalWidth <= 0f) return 0
+    val raw = (offsetX / (totalWidth / slotCount)).toInt()
+    return raw.coerceIn(0, slotCount - 1)
+}
+
 @Composable
 private fun TelefyFloatingBottomDock(
     currentTab: MainTab,
@@ -624,117 +650,258 @@ private fun TelefyFloatingBottomDock(
     modifier: Modifier = Modifier
 ) {
     val glass = LocalLiquidGlass.current
-    val dockShape = RoundedCornerShape(36.dp)
-    val dockBg = if (glass.isDark) Color(0xFF1B2028) else Color.White
-    val activePillBg = if (glass.isDark) Color(0xFFF3F4F6) else TelefyInk
-    val activePillFg = if (glass.isDark) TelefyInk else Color.White
-    val inactiveFg = if (glass.isDark) Color(0xFFB4BCC8) else Color(0xFF1F2937)
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
 
-    Surface(
-        shape = dockShape,
-        color = dockBg,
+    val slotCount = PRIMARY_NAV_TABS.size
+    val activeIndex = PRIMARY_NAV_TABS.indexOfFirst { isTabHighlighted(currentTab, it) }.coerceAtLeast(0)
+
+    val pillPosition = remember { Animatable(activeIndex.toFloat()) }
+    var isDragging by remember { mutableStateOf(false) }
+    var hoverIndex by remember { mutableStateOf(activeIndex) }
+
+    LaunchedEffect(activeIndex, isDragging) {
+        if (!isDragging) {
+            hoverIndex = activeIndex
+            pillPosition.animateTo(
+                targetValue = activeIndex.toFloat(),
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
+    }
+
+    val dragScaleX by animateFloatAsState(
+        targetValue = if (isDragging) 1.09f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "dock_pill_scale_x"
+    )
+    val dragScaleY by animateFloatAsState(
+        targetValue = if (isDragging) 1.12f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "dock_pill_scale_y"
+    )
+
+    val dockShape = RoundedCornerShape(36.dp)
+    val dockBrush = Brush.verticalGradient(
+        colors = listOf(glass.dockBackgroundTop, glass.dockBackgroundBottom)
+    )
+    val dockBorderBrush = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = if (glass.isDark) 0.34f else 0.96f),
+            Color.White.copy(alpha = if (glass.isDark) 0.14f else 0.56f),
+            if (glass.isDark) Color(0xFF38BDF8).copy(alpha = 0.24f) else Color(0xFF93C5FD).copy(alpha = 0.52f)
+        )
+    )
+    val activeLensBrush = if (glass.isDark) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = if (isDragging) 0.34f else 0.24f),
+                Color(0xFF60A5FA).copy(alpha = if (isDragging) 0.24f else 0.14f)
+            )
+        )
+    } else {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = if (isDragging) 0.88f else 0.72f),
+                Color(0xFFDBEAFE).copy(alpha = if (isDragging) 0.72f else 0.52f)
+            )
+        )
+    }
+    val activeLensBorder = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = if (glass.isDark) 0.65f else 1f),
+            if (glass.isDark) Color(0xFF7DD3FC).copy(alpha = 0.42f) else Color(0xFF93C5FD).copy(alpha = 0.55f)
+        )
+    )
+    val activeFgColor = if (glass.isDark) Color.White else TelefyInk
+    val inactiveFgColor = if (glass.isDark) Color(0xFFB7C2D2) else Color(0xFF334155)
+
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(68.dp)
+            .height(70.dp)
             .shadow(
-                elevation = if (glass.isDark) 12.dp else 14.dp,
+                elevation = if (glass.isDark) 18.dp else 20.dp,
                 shape = dockShape,
-                ambientColor = Color.Black.copy(alpha = 0.08f),
-                spotColor = Color.Black.copy(alpha = 0.12f)
+                ambientColor = if (glass.isDark) Color.Black.copy(alpha = 0.4f) else Color(0xFF64748B).copy(alpha = 0.18f),
+                spotColor = if (glass.isDark) Color(0xFF38BDF8).copy(alpha = 0.16f) else Color(0xFF3B82F6).copy(alpha = 0.14f)
             )
+            .clip(dockShape)
+            .background(brush = dockBrush, shape = dockShape)
+            .border(width = 1.25.dp, brush = dockBorderBrush, shape = dockShape)
             .testTag("floating_bottom_dock")
     ) {
-        Row(
+        // Subtle glossy top highlight reflection
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(28.dp)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = if (glass.isDark) 0.10f else 0.52f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
+
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = 6.dp, vertical = 6.dp)
         ) {
-            PRIMARY_NAV_TABS.forEach { tab ->
-                val selected = isTabHighlighted(currentTab, tab)
-                val labelText = localizedTabLabel(tab)
-                val isCenterCloud = tab == MainTab.SETTINGS
-                val interaction = remember { MutableInteractionSource() }
+            val totalWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+            val slotWidth = maxWidth / slotCount
+            val slotWidthPx = totalWidthPx / slotCount
 
-                val bg by animateColorAsState(
-                    targetValue = if (selected) activePillBg else Color.Transparent,
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                    label = "dock_pill_bg"
-                )
-                val fg by animateColorAsState(
-                    targetValue = if (selected) activePillFg else inactiveFg,
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                    label = "dock_pill_fg"
-                )
-
-                if (isCenterCloud) {
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(CircleShape)
-                            .background(bg)
-                            .clickable(
-                                interactionSource = interaction,
-                                indication = null,
-                                onClick = { onSelectTab(tab) }
-                            )
-                            .testTag("nav_${tab.name.lowercase()}"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (selected) Icons.AutoMirrored.Rounded.Send else Icons.AutoMirrored.Outlined.Send,
-                            contentDescription = labelText,
-                            tint = fg,
-                            modifier = Modifier.size(23.dp)
-                        )
-                        // Subtle status dot matching all 7 screenshots
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(x = (-10).dp, y = 10.dp)
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    when {
-                                        isTelegramConnected && !hasPendingUploads -> PhotosGreen
-                                        else -> Color(0xFF7B8794)
-                                    }
-                                )
+            // Interactive layer spanning the entire dock for effortless drag-scrubbing
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(slotCount, totalWidthPx) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { offset ->
+                                isDragging = true
+                                val slot = computeDockSlotIndex(offset.x, totalWidthPx, slotCount)
+                                hoverIndex = slot
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch {
+                                    pillPosition.snapTo((offset.x / slotWidthPx - 0.5f).coerceIn(0f, (slotCount - 1).toFloat()))
+                                }
+                            },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                val frac = (change.position.x / slotWidthPx - 0.5f).coerceIn(0f, (slotCount - 1).toFloat())
+                                val slot = computeDockSlotIndex(change.position.x, totalWidthPx, slotCount)
+                                if (slot != hoverIndex) {
+                                    hoverIndex = slot
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                scope.launch { pillPosition.snapTo(frac) }
+                            },
+                            onDragEnd = {
+                                val target = pillPosition.value.roundToInt().coerceIn(0, slotCount - 1)
+                                isDragging = false
+                                hoverIndex = target
+                                scope.launch {
+                                    pillPosition.animateTo(
+                                        targetValue = target.toFloat(),
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                            stiffness = Spring.StiffnessMediumLow
+                                        )
+                                    )
+                                }
+                                onSelectTab(PRIMARY_NAV_TABS[target])
+                            },
+                            onDragCancel = {
+                                isDragging = false
+                                scope.launch {
+                                    pillPosition.animateTo(activeIndex.toFloat())
+                                }
+                            }
                         )
                     }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .height(52.dp)
-                            .clip(CircleShape)
-                            .background(bg)
-                            .clickable(
-                                interactionSource = interaction,
-                                indication = null,
-                                onClick = { onSelectTab(tab) }
-                            )
-                            .padding(horizontal = if (selected) 18.dp else 14.dp)
-                            .testTag("nav_${tab.name.lowercase()}"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
+            ) {
+                // Draggable Liquid Glass sliding indicator pill
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(x = (pillPosition.value * slotWidthPx).roundToInt(), y = 0)
+                        }
+                        .width(slotWidth)
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            scaleX = dragScaleX
+                            scaleY = dragScaleY
+                        }
+                        .padding(horizontal = 2.dp)
+                        .shadow(
+                            elevation = if (isDragging) 10.dp else 4.dp,
+                            shape = CircleShape,
+                            ambientColor = Color.Black.copy(alpha = 0.08f),
+                            spotColor = Color(0xFF3B82F6).copy(alpha = 0.2f)
+                        )
+                        .clip(CircleShape)
+                        .background(brush = activeLensBrush, shape = CircleShape)
+                        .border(width = 1.2.dp, brush = activeLensBorder, shape = CircleShape)
+                )
+
+                // Tab icons & compact labels
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PRIMARY_NAV_TABS.forEachIndexed { index, tab ->
+                        val isActiveVisual = if (isDragging) index == hoverIndex else index == activeIndex
+                        val labelText = localizedTabLabel(tab)
+                        val isCenterCloud = tab == MainTab.SETTINGS
+                        val interaction = remember { MutableInteractionSource() }
+                        val fg by animateColorAsState(
+                            targetValue = if (isActiveVisual) activeFgColor else inactiveFgColor,
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                            label = "dock_item_fg"
+                        )
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (isActiveVisual) (if (isDragging) 1.18f else 1.06f) else 0.94f,
+                            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                            label = "dock_item_scale"
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clickable(
+                                    interactionSource = interaction,
+                                    indication = null,
+                                    onClick = { onSelectTab(tab) }
+                                )
+                                .testTag("nav_${tab.name.lowercase()}"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = tabIcon(tab, selected),
-                                contentDescription = labelText,
-                                tint = fg,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            if (selected) {
-                                Spacer(Modifier.width(7.dp))
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = tabIcon(tab, isActiveVisual),
+                                        contentDescription = labelText,
+                                        tint = fg,
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .graphicsLayer {
+                                                scaleX = iconScale
+                                                scaleY = iconScale
+                                            }
+                                    )
+                                    if (isCenterCloud) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .offset(x = 5.dp, y = (-2).dp)
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    when {
+                                                        isTelegramConnected && !hasPendingUploads -> PhotosGreen
+                                                        else -> Color(0xFF7B8794)
+                                                    }
+                                                )
+                                        )
+                                    }
+                                }
                                 Text(
                                     text = labelText,
                                     color = fg,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Medium,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isActiveVisual) FontWeight.SemiBold else FontWeight.Normal,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )

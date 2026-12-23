@@ -44,6 +44,17 @@ data class DeviceCategoryCounts(
     val archives: Int = 0
 )
 
+data class DeviceAudioItem(
+    val id: Long,
+    val uri: Uri,
+    val title: String,
+    val artist: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val durationMs: Long,
+    val dateModifiedMs: Long
+)
+
 object DeviceMediaStoreLoader {
 
     fun requiredMediaPermissions(): Array<String> = when {
@@ -229,6 +240,77 @@ object DeviceMediaStoreLoader {
         }
 
         if (sortAsc) result.sortedBy { it.dateTakenMs } else result.sortedByDescending { it.dateTakenMs }
+    }
+
+    fun hasAudioPermission(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
+            return true
+        }
+        return ContextCompat.checkSelfPermission(
+            context,
+            requiredAudioPermission()
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    suspend fun loadDeviceAudio(
+        context: Context,
+        sortAsc: Boolean = false
+    ): List<DeviceAudioItem> = withContext(Dispatchers.IO) {
+        val result = mutableListOf<DeviceAudioItem>()
+        val resolver = context.contentResolver
+        val sortOrder = "${MediaStore.Audio.Media.DATE_MODIFIED} ${if (sortAsc) "ASC" else "DESC"}"
+        runCatching {
+            val projection = arrayOf(
+                MediaStore.Audio.Media._ID,
+                MediaStore.Audio.Media.DISPLAY_NAME,
+                MediaStore.Audio.Media.TITLE,
+                MediaStore.Audio.Media.ARTIST,
+                MediaStore.Audio.Media.MIME_TYPE,
+                MediaStore.Audio.Media.SIZE,
+                MediaStore.Audio.Media.DURATION,
+                MediaStore.Audio.Media.DATE_MODIFIED
+            )
+            resolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                "${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.SIZE} > 10000",
+                null,
+                sortOrder
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val dispCol = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+                val titleCol = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
+                val artistCol = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
+                val mimeCol = cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
+                val sizeCol = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
+                val durCol = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
+                val modCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idCol)
+                    val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+                    val rawTitle = if (titleCol >= 0) cursor.getString(titleCol).orEmpty() else ""
+                    val rawDisp = if (dispCol >= 0) cursor.getString(dispCol).orEmpty() else ""
+                    val title = rawTitle.ifBlank { rawDisp.ifBlank { "Track_$id" } }
+                    val rawArtist = if (artistCol >= 0) cursor.getString(artistCol).orEmpty() else ""
+                    val artist = if (rawArtist.isBlank() || rawArtist == "<unknown>") "Unknown artist" else rawArtist
+                    val mime = if (mimeCol >= 0) cursor.getString(mimeCol) ?: "audio/mpeg" else "audio/mpeg"
+                    val size = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol) else 0L
+                    val dur = if (durCol >= 0 && !cursor.isNull(durCol)) cursor.getLong(durCol) else 0L
+                    val mod = if (modCol >= 0 && !cursor.isNull(modCol)) cursor.getLong(modCol) * 1000L else 0L
+                    result += DeviceAudioItem(
+                        id = id,
+                        uri = uri,
+                        title = title,
+                        artist = artist,
+                        mimeType = mime,
+                        sizeBytes = size,
+                        durationMs = dur,
+                        dateModifiedMs = mod
+                    )
+                }
+            }
+        }
+        result
     }
 
     suspend fun loadCategoryCounts(context: Context): DeviceCategoryCounts = withContext(Dispatchers.IO) {

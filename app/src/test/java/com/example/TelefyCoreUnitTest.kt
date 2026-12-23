@@ -8,11 +8,19 @@ import com.example.data.local.DeviceFileItem
 import com.example.data.local.DeviceStorageBrowser
 import com.example.data.local.FileEntity
 import com.example.data.local.FolderEntity
+import com.example.data.media.FaceObservation
+import com.example.data.media.PeopleFaceScanner
+import com.example.data.media.PersonMediaRef
 import com.example.data.preferences.UserSettings
 import com.example.data.telegram.TelegramBotClient
+import com.example.data.telegram.TelegramBuildCredentials
 import com.example.data.worker.UploadActionReceiver
+import com.example.ui.screens.formatE164Phone
+import com.example.ui.screens.inferPlaybackMimeType
+import com.example.ui.screens.isValidLocalPhone
 import com.example.ui.utils.FileCategory
 import com.example.ui.utils.Formatters
+import android.net.Uri
 import java.io.ByteArrayInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -507,5 +515,77 @@ class TelefyCoreUnitTest {
         assertTrue(bothActive.usesBotApiUpload)
         assertTrue(bothActive.usesSavedMessagesUpload)
         assertEquals("Bot API + Saved Messages", bothActive.activeCloudSummary)
+    }
+
+    @Test
+    fun inferPlaybackMimeType_resolvesVideoAndAudioForOctetStream() {
+        assertEquals("video/mp4", inferPlaybackMimeType("clip.mp4", "application/octet-stream", isVideo = true))
+        assertEquals("video/x-matroska", inferPlaybackMimeType("movie.mkv", "", isVideo = true))
+        assertEquals("audio/mpeg", inferPlaybackMimeType("song.mp3", "application/octet-stream", isVideo = false))
+        assertEquals("audio/flac", inferPlaybackMimeType("track.flac", "*/*", isVideo = false))
+        assertEquals("audio/mp4", inferPlaybackMimeType("voice.m4a", "audio/mp4", isVideo = false))
+        assertEquals("video/mp4", inferPlaybackMimeType("part_000.bin", "application/octet-stream", isVideo = true))
+        assertEquals("audio/mpeg", inferPlaybackMimeType("part_000.bin", "application/octet-stream", isVideo = false))
+    }
+
+    @Test
+    fun computeDockSlotIndex_clampsAndMapsHorizontally() {
+        assertEquals(0, computeDockSlotIndex(-20f, 500f, 5))
+        assertEquals(0, computeDockSlotIndex(10f, 500f, 5))
+        assertEquals(2, computeDockSlotIndex(250f, 500f, 5))
+        assertEquals(4, computeDockSlotIndex(499f, 500f, 5))
+        assertEquals(4, computeDockSlotIndex(700f, 500f, 5))
+        assertEquals(0, computeDockSlotIndex(100f, 0f, 5))
+    }
+
+    @Test
+    fun faceClustering_groupsSimilarFacesAndSeparatesDistinctOnes() {
+        val avatarA = File(tempDir, "a.jpg").apply { writeText("a") }
+        val avatarB = File(tempDir, "b.jpg").apply { writeText("b") }
+        val ref1 = PersonMediaRef("p1", "one.jpg", Uri.EMPTY, 1)
+        val ref2 = PersonMediaRef("p2", "two.jpg", Uri.EMPTY, 1)
+        val ref3 = PersonMediaRef("p3", "three.jpg", Uri.EMPTY, 1)
+
+        val obs = listOf(
+            FaceObservation("o1", ref1, floatArrayOf(0.95f, 0.25f, 0.1f, 0f), avatarA),
+            FaceObservation("o2", ref2, floatArrayOf(0.93f, 0.28f, 0.08f, 0f), avatarA),
+            FaceObservation("o3", ref3, floatArrayOf(0.05f, 0.1f, 0.96f, 0.2f), avatarB)
+        )
+
+        val simSame = PeopleFaceScanner.cosineSimilarity(obs[0].featureVector, obs[1].featureVector)
+        val simDiff = PeopleFaceScanner.cosineSimilarity(obs[0].featureVector, obs[2].featureVector)
+        assertTrue(simSame > 0.95f)
+        assertTrue(simDiff < 0.30f)
+
+        val clusters = PeopleFaceScanner.clusterObservations(obs, similarityThreshold = 0.78f)
+        assertEquals(2, clusters.size)
+        assertEquals(2, clusters[0].items.size)
+        assertEquals(1, clusters[1].items.size)
+        assertEquals("Person 1", clusters[0].defaultLabel)
+        assertEquals("Person 2", clusters[1].defaultLabel)
+    }
+
+    @Test
+    fun countryDialCodes_formatsE164AndValidatesLocalPhone() {
+        assertEquals("+8801712345678", formatE164Phone("+880", "01712 345678"))
+        assertEquals("+8801712345678", formatE164Phone("+880", "+8801712345678"))
+        assertEquals("+919876543210", formatE164Phone("+91", "98765-43210"))
+        assertEquals("+12025550148", formatE164Phone("+1", "202 555 0148"))
+
+        assertFalse(isValidLocalPhone(""))
+        assertFalse(isValidLocalPhone("01712"))
+        assertTrue(isValidLocalPhone("01712 345678"))
+        assertTrue(isValidLocalPhone("+8801712345678"))
+    }
+
+    @Test
+    fun telegramBuildCredentials_ignoresPlaceholdersAndPrefersBuildConfig() {
+        assertEquals(0, TelegramBuildCredentials.resolveApiId("YOUR_TELEGRAM_API_ID", ""))
+        assertEquals("", TelegramBuildCredentials.resolveApiHash("YOUR_TELEGRAM_API_HASH", ""))
+        assertEquals(1234567, TelegramBuildCredentials.resolveApiId("1234567", "9999999"))
+        assertEquals("abcdef0123456789", TelegramBuildCredentials.resolveApiHash("abcdef0123456789", "fallbackhash1234"))
+        assertEquals(9999999, TelegramBuildCredentials.resolveApiId("YOUR_TELEGRAM_API_ID", "9999999"))
+        assertEquals("fallbackhash1234", TelegramBuildCredentials.resolveApiHash("MY_HASH", "fallbackhash1234"))
+        assertEquals(0, TelegramBuildCredentials.resolveApiId("not_a_number", ""))
     }
 }

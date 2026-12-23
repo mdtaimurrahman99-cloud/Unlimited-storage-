@@ -54,12 +54,53 @@ data class SavedMessagesMediaItem(
 )
 
 /**
+ * Resolves Telegram MTProto API credentials from BuildConfig (populated from `.env` /
+ * AI Studio Secrets panel via the Secrets Gradle Plugin), falling back to any previously
+ * encrypted DataStore value. Never hardcodes credentials in source code.
+ */
+object TelegramBuildCredentials {
+    fun resolveApiId(
+        rawBuildConfig: String = "",
+        savedFallback: String = ""
+    ): Int {
+        val fromBuild = cleanPlaceholder(rawBuildConfig).toIntOrNull() ?: 0
+        if (fromBuild > 0) return fromBuild
+        return savedFallback.trim().toIntOrNull()?.takeIf { it > 0 } ?: 0
+    }
+
+    fun resolveApiHash(
+        rawBuildConfig: String = "",
+        savedFallback: String = ""
+    ): String {
+        val fromBuild = cleanPlaceholder(rawBuildConfig)
+        if (fromBuild.length >= 8) return fromBuild
+        return savedFallback.trim().takeIf { it.length >= 8 }.orEmpty()
+    }
+
+    fun isConfigured(savedApiId: String = "", savedApiHash: String = ""): Boolean =
+        resolveApiId(savedFallback = savedApiId) > 0 &&
+            resolveApiHash(savedFallback = savedApiHash).length >= 8
+
+    private fun cleanPlaceholder(value: String): String {
+        val trimmed = value.trim().trim('"')
+        if (
+            trimmed.isEmpty() ||
+            trimmed.startsWith("YOUR_", ignoreCase = true) ||
+            trimmed.startsWith("MY_", ignoreCase = true)
+        ) {
+            return ""
+        }
+        return trimmed
+    }
+}
+
+/**
  * Real MTProto client backed by TDLib (`io.github.tdlib-android:core`).
  * Authenticates directly into the user's personal Telegram account and uses
  * Saved Messages (chat_id == currentUserId) for cloud file storage.
  *
- * Credentials (api_id, api_hash) are supplied by the user from my.telegram.org
- * and stored encrypted locally — never hardcoded in source code.
+ * App API credentials (TELEGRAM_API_ID, TELEGRAM_API_HASH) are injected at build
+ * time from AI Studio Secrets via BuildConfig — never hardcoded in source code.
  */
 class TelegramAccountClient(private val context: Context) {
 
@@ -115,7 +156,7 @@ class TelegramAccountClient(private val context: Context) {
 
     suspend fun start(apiId: Int, apiHash: String): Result<Unit> = withContext(Dispatchers.IO) {
         if (apiId <= 0 || apiHash.trim().length < 8) {
-            val msg = "Enter a valid API ID and API Hash from my.telegram.org."
+            val msg = "Telegram app keys are not configured yet. Set TELEGRAM_API_ID and TELEGRAM_API_HASH in the AI Studio Secrets panel and rebuild."
             _authState.value = TelegramAccountAuthState.Error(msg)
             return@withContext Result.failure(IllegalArgumentException(msg))
         }

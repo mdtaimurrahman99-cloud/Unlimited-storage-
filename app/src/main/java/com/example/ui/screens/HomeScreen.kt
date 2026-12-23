@@ -60,6 +60,7 @@ import com.example.ui.theme.TelefyBrown
 import com.example.ui.theme.TelefyCharcoalCard
 import com.example.ui.theme.TelefyCharcoalTrack
 import com.example.ui.theme.TelefyInk
+import com.example.ui.theme.liquidGlass
 import com.example.ui.utils.FileCategory
 import com.example.ui.utils.Formatters
 import com.example.ui.viewmodel.DriveFilter
@@ -193,11 +194,11 @@ fun HomeScreen(
             Surface(
                 onClick = { viewModel.selectTab(MainTab.SEARCH) },
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
-                shadowElevation = if (glass.isDark) 0.dp else 1.dp,
+                color = Color.Transparent,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(54.dp)
+                    .liquidGlass(shape = CircleShape, elevated = true)
                     .testTag("home_search_pill")
             ) {
                 Row(
@@ -368,10 +369,10 @@ fun HomeScreen(
             Surface(
                 onClick = { viewModel.selectTab(MainTab.VAULT) },
                 shape = RoundedCornerShape(26.dp),
-                color = MaterialTheme.colorScheme.surface,
-                shadowElevation = if (glass.isDark) 0.dp else 1.dp,
+                color = Color.Transparent,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .liquidGlass(shape = RoundedCornerShape(26.dp))
                     .testTag("home_private_vault_card")
             ) {
                 Row(
@@ -449,9 +450,10 @@ fun HomeScreen(
 
                 Surface(
                     shape = RoundedCornerShape(28.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    shadowElevation = if (glass.isDark) 0.dp else 1.dp,
-                    modifier = Modifier.fillMaxWidth()
+                    color = Color.Transparent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .liquidGlass(shape = RoundedCornerShape(28.dp))
                 ) {
                     Column {
                         TelefyLibraryRow(
@@ -573,10 +575,10 @@ fun HomeScreen(
             Surface(
                 onClick = { viewModel.setShowStorageSheet(true) },
                 shape = RoundedCornerShape(26.dp),
-                color = MaterialTheme.colorScheme.surface,
-                shadowElevation = if (glass.isDark) 0.dp else 1.dp,
+                color = Color.Transparent,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .liquidGlass(shape = RoundedCornerShape(26.dp))
                     .testTag("home_storage_card")
             ) {
                 Column(
@@ -695,8 +697,10 @@ private fun DeviceCountPill(
     Surface(
         onClick = onClick,
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.height(48.dp)
+        color = Color.Transparent,
+        modifier = Modifier
+            .height(48.dp)
+            .liquidGlass(shape = CircleShape, elevated = true)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 16.dp),

@@ -313,7 +313,12 @@ fun MediaPreviewModal(
                                             }
                                         }
                                     )
-                                    FileCategory.VIDEO -> VideoPlayerPreview(localFile = fileForPage)
+                                    FileCategory.VIDEO -> VideoPlayerPreview(
+                                        localFile = fileForPage,
+                                        fileName = pageItem.displayName,
+                                        rawMime = pageItem.displayMime,
+                                        isCurrentPage = pagerState.currentPage == pageIdx
+                                    )
                                     else -> Unit
                                 }
                             }
@@ -322,7 +327,8 @@ fun MediaPreviewModal(
                         when (previewState.file.category) {
                             FileCategory.AUDIO -> AudioPlayerPreview(
                                 fileName = previewState.file.displayName,
-                                localFile = previewState.localFile
+                                localFile = previewState.localFile,
+                                rawMime = previewState.file.displayMime
                             )
                             FileCategory.PDF -> PdfPreview(
                                 localFile = previewState.localFile,
@@ -644,24 +650,65 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 @Composable
-private fun VideoPlayerPreview(localFile: File) {
+private fun VideoPlayerPreview(
+    localFile: File,
+    fileName: String,
+    rawMime: String,
+    isCurrentPage: Boolean
+) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val supportsPip = remember(context) {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
     }
+    val resolvedMime = remember(fileName, rawMime) {
+        inferPlaybackMimeType(fileName, rawMime, isVideo = true)
+    }
+    var playbackError by remember(localFile.absolutePath) { mutableStateOf<String?>(null) }
 
-    val exoPlayer = remember(localFile.absolutePath) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(Uri.fromFile(localFile)))
-            prepare()
-            playWhenReady = true
+    val exoPlayer = remember(localFile.absolutePath, resolvedMime) {
+        ExoPlayer.Builder(context)
+            .setAudioAttributes(
+                androidx.media3.common.AudioAttributes.Builder()
+                    .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .setUsage(androidx.media3.common.C.USAGE_MEDIA)
+                    .build(),
+                true
+            )
+            .build()
+            .apply {
+                setMediaItem(
+                    MediaItem.Builder()
+                        .setUri(Uri.fromFile(localFile))
+                        .setMimeType(resolvedMime)
+                        .build()
+                )
+                prepare()
+                playWhenReady = isCurrentPage
+            }
+    }
+
+    LaunchedEffect(isCurrentPage, exoPlayer) {
+        if (isCurrentPage) {
+            if (playbackError == null && exoPlayer.playbackState != androidx.media3.common.Player.STATE_ENDED) {
+                exoPlayer.playWhenReady = true
+            }
+        } else {
+            exoPlayer.playWhenReady = false
+            exoPlayer.pause()
         }
     }
 
     DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                playbackError = error.localizedMessage ?: "Video format not supported in preview."
+            }
+        }
+        exoPlayer.addListener(listener)
         onDispose {
+            exoPlayer.removeListener(listener)
             exoPlayer.release()
         }
     }
@@ -688,7 +735,60 @@ private fun VideoPlayerPreview(localFile: File) {
             modifier = Modifier.fillMaxSize()
         )
 
-        if (supportsPip && activity != null) {
+        playbackError?.let { msg ->
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = Color(0xFF1D232E).copy(alpha = 0.94f),
+                modifier = Modifier.padding(24.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Unable to play video",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.78f)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = {
+                                playbackError = null
+                                exoPlayer.prepare()
+                                exoPlayer.playWhenReady = true
+                            },
+                            shape = CircleShape
+                        ) { Text("Retry") }
+                        Button(
+                            onClick = {
+                                runCatching {
+                                    val uri = FileProvider.getUriForFile(
+                                        context,
+                                        "${context.packageName}.fileprovider",
+                                        localFile
+                                    )
+                                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(uri, resolvedMime)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(intent, "Open video"))
+                                }
+                            },
+                            shape = CircleShape
+                        ) { Text("Open external") }
+                    }
+                }
+            }
+        }
+
+        if (supportsPip && activity != null && playbackError == null) {
             Surface(
                 onClick = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -730,32 +830,46 @@ private fun VideoPlayerPreview(localFile: File) {
 }
 
 @Composable
-private fun AudioPlayerPreview(fileName: String, localFile: File) {
+private fun AudioPlayerPreview(
+    fileName: String,
+    localFile: File,
+    rawMime: String
+) {
     val context = LocalContext.current
+    val resolvedMime = remember(fileName, rawMime) {
+        inferPlaybackMimeType(fileName, rawMime, isVideo = false)
+    }
     var activePlayer by remember { mutableStateOf<Player?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
     var durationMs by remember { mutableIntStateOf(1) }
     var positionMs by remember { mutableIntStateOf(0) }
     var usingBackgroundService by remember { mutableStateOf(false) }
+    var playbackError by remember(localFile.absolutePath) { mutableStateOf<String?>(null) }
 
-    DisposableEffect(localFile.absolutePath) {
+    DisposableEffect(localFile.absolutePath, resolvedMime) {
         var controllerFuture: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
         var fallbackExo: ExoPlayer? = null
         var listener: Player.Listener? = null
+        var disposed = false
+
+        fun buildItem(): MediaItem = MediaItem.Builder()
+            .setUri(Uri.fromFile(localFile))
+            .setMimeType(resolvedMime)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(fileName)
+                    .setArtist("Telefy Cloud")
+                    .build()
+            )
+            .build()
 
         fun attachPlayer(player: Player, isServiceBacked: Boolean) {
+            if (disposed) return
+            listener?.let { prev -> activePlayer?.removeListener(prev) }
             usingBackgroundService = isServiceBacked
             activePlayer = player
-            val mediaItem = MediaItem.Builder()
-                .setUri(Uri.fromFile(localFile))
-                .setMediaMetadata(
-                    MediaMetadata.Builder()
-                        .setTitle(fileName)
-                        .setArtist("Telefy Cloud")
-                        .build()
-                )
-                .build()
-            player.setMediaItem(mediaItem)
+            playbackError = null
+            player.setMediaItem(buildItem())
             player.prepare()
             val pListener = object : Player.Listener {
                 override fun onIsPlayingChanged(playing: Boolean) {
@@ -767,29 +881,63 @@ private fun AudioPlayerPreview(fileName: String, localFile: File) {
                     if (dur > 0L) durationMs = dur.toInt().coerceAtLeast(1)
                     if (playbackState == Player.STATE_ENDED) isPlaying = false
                 }
+
+                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                    isPlaying = false
+                    if (isServiceBacked && fallbackExo == null && !disposed) {
+                        // Retry directly via local ExoPlayer if MediaController fails on file URI
+                        val exo = ExoPlayer.Builder(context)
+                            .setAudioAttributes(
+                                androidx.media3.common.AudioAttributes.Builder()
+                                    .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MUSIC)
+                                    .setUsage(androidx.media3.common.C.USAGE_MEDIA)
+                                    .build(),
+                                true
+                            )
+                            .build()
+                        fallbackExo = exo
+                        attachPlayer(exo, isServiceBacked = false)
+                    } else {
+                        playbackError = error.localizedMessage ?: "Audio file could not be played."
+                    }
+                }
             }
             listener = pListener
             player.addListener(pListener)
         }
+
+        // Start with instant local ExoPlayer so play never hangs; upgrade seamlessly only if needed
+        val instantExo = ExoPlayer.Builder(context)
+            .setAudioAttributes(
+                androidx.media3.common.AudioAttributes.Builder()
+                    .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .setUsage(androidx.media3.common.C.USAGE_MEDIA)
+                    .build(),
+                true
+            )
+            .build()
+        fallbackExo = instantExo
+        attachPlayer(instantExo, isServiceBacked = false)
 
         val token = SessionToken(context, ComponentName(context, TelefyPlaybackService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
         controllerFuture = future
         future.addListener(
             {
+                if (disposed) return@addListener
                 val connected = runCatching { future.get() }.getOrNull()
-                if (connected != null) {
+                if (connected != null && !instantExo.isPlaying && positionMs == 0) {
+                    listener?.let { instantExo.removeListener(it) }
+                    instantExo.release()
+                    fallbackExo = null
                     attachPlayer(connected, isServiceBacked = true)
-                } else {
-                    val exo = ExoPlayer.Builder(context).build()
-                    fallbackExo = exo
-                    attachPlayer(exo, isServiceBacked = false)
                 }
             },
             ContextCompat.getMainExecutor(context)
         )
 
         onDispose {
+            disposed = true
             listener?.let { l -> activePlayer?.removeListener(l) }
             fallbackExo?.release()
             controllerFuture?.let { MediaController.releaseFuture(it) }
@@ -798,13 +946,13 @@ private fun AudioPlayerPreview(fileName: String, localFile: File) {
     }
 
     LaunchedEffect(isPlaying, activePlayer) {
-        while (isPlaying) {
+        while (activePlayer != null) {
             val p = activePlayer
             if (p != null) {
                 positionMs = p.currentPosition.toInt().coerceAtLeast(0)
                 if (p.duration > 0L) durationMs = p.duration.toInt().coerceAtLeast(1)
             }
-            delay(250L)
+            delay(if (isPlaying) 200L else 600L)
         }
     }
 
@@ -827,7 +975,13 @@ private fun AudioPlayerPreview(fileName: String, localFile: File) {
                     modifier = Modifier.size(64.dp)
                 )
                 Text(fileName, style = MaterialTheme.typography.titleLarge, maxLines = 2)
-                if (usingBackgroundService) {
+                if (playbackError != null) {
+                    Text(
+                        text = playbackError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                } else if (usingBackgroundService) {
                     Text(
                         text = "Background playback ready",
                         style = MaterialTheme.typography.labelSmall,
@@ -849,21 +1003,47 @@ private fun AudioPlayerPreview(fileName: String, localFile: File) {
                     Text(formatMillis(positionMs), style = MaterialTheme.typography.labelSmall)
                     Text(formatMillis(durationMs), style = MaterialTheme.typography.labelSmall)
                 }
-                Button(
-                    onClick = {
-                        val p = activePlayer ?: return@Button
-                        if (p.isPlaying) {
-                            p.pause()
-                        } else {
-                            p.play()
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = {
+                            val p = activePlayer ?: return@Button
+                            playbackError = null
+                            if (p.isPlaying) {
+                                p.pause()
+                            } else {
+                                if (p.playbackState == Player.STATE_ENDED) p.seekTo(0L)
+                                if (p.playbackState == Player.STATE_IDLE) p.prepare()
+                                p.play()
+                            }
+                        },
+                        enabled = activePlayer != null,
+                        shape = CircleShape
+                    ) {
+                        Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (isPlaying) "Pause" else "Play")
+                    }
+                    if (playbackError != null) {
+                        Button(
+                            onClick = {
+                                runCatching {
+                                    val uri = FileProvider.getUriForFile(
+                                        context,
+                                        "${context.packageName}.fileprovider",
+                                        localFile
+                                    )
+                                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(uri, resolvedMime)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(intent, "Open audio"))
+                                }
+                            },
+                            shape = CircleShape
+                        ) {
+                            Text("External")
                         }
-                    },
-                    enabled = activePlayer != null,
-                    shape = CircleShape
-                ) {
-                    Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (isPlaying) "Pause" else "Play")
+                    }
                 }
             }
         }
