@@ -194,7 +194,7 @@ class DailyIndexBackupWorker(
         val prefs = AppPreferences(applicationContext)
         prefs.migrateLegacyPlaintextSecrets()
         val settings = prefs.settingsFlow.first()
-        if (!settings.isTelegramConfigured) {
+        if (!settings.isBotApiConfigured) {
             return Result.success()
         }
 
@@ -262,7 +262,7 @@ object TelefyWorkScheduler {
             wm.cancelUniqueWork(WORK_UPLOAD_SYNC_PERIODIC)
         }
 
-        if (settings.isTelegramConfigured) {
+        if (settings.isBotApiConfigured) {
             val indexPeriodic = PeriodicWorkRequestBuilder<DailyIndexBackupWorker>(24, TimeUnit.HOURS)
                 .setConstraints(constraints)
                 .build()

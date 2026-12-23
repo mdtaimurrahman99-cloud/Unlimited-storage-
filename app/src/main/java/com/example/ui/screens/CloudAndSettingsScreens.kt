@@ -59,6 +59,9 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -66,6 +69,8 @@ import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Send
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -101,6 +106,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.backup.FolderWatcher
+import com.example.data.preferences.UserSettings
+import com.example.data.telegram.TelegramAccountAuthState
 import com.example.ui.components.SubScreenTopBar
 import com.example.ui.theme.LocalLiquidGlass
 import com.example.ui.theme.PaperBottom
@@ -191,7 +198,7 @@ fun CloudHubScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "Connect your Telegram Bot and private channel once. Your files live in your own Telegram account — Telefy keeps the folders.",
+                        text = "Log in with your Telegram account (Saved Messages), connect a Bot + private channel, or use both together.",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         lineHeight = 23.sp
@@ -199,22 +206,22 @@ fun CloudHubScreen(
                 }
             }
 
-            item(key = "cloud_benefits") {
-                Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            item(key = "cloud_options_cards") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     CloudFeatureItem(
-                        icon = Icons.Outlined.Lock,
-                        title = "Private",
-                        subtitle = "Only you can see your files"
-                    )
-                    CloudFeatureItem(
-                        icon = Icons.Outlined.Devices,
-                        title = "Everywhere",
-                        subtitle = "Phone, web, Mac and iPhone"
+                        icon = Icons.Outlined.BookmarkBorder,
+                        title = "Saved Messages (Account)",
+                        subtitle = "Phone + OTP login · Upload up to 2 GB directly to Saved Messages"
                     )
                     CloudFeatureItem(
                         icon = Icons.Outlined.Cloud,
-                        title = "Free",
-                        subtitle = "Uses the storage Telegram gives you"
+                        title = "Bot API + Private Channel",
+                        subtitle = "Use your @BotFather token & channel ID · Pinned encrypted index"
+                    )
+                    CloudFeatureItem(
+                        icon = Icons.Outlined.Lock,
+                        title = "Private & On-Device",
+                        subtitle = "Credentials stay encrypted in Android Keystore on this phone"
                     )
                 }
             }
@@ -263,6 +270,7 @@ fun CloudHubScreen(
             }
         } else {
             item(key = "cloud_connected_hero") {
+                val s = state.settings
                 Surface(
                     shape = RoundedCornerShape(28.dp),
                     color = TelefyCharcoalCard,
@@ -283,10 +291,12 @@ fun CloudHubScreen(
                                     .background(PhotosGreen)
                             )
                             Text(
-                                text = "Connected to Telegram",
+                                text = "Connected · ${s.activeCloudSummary}",
                                 color = Color.White,
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Text(
@@ -294,6 +304,21 @@ fun CloudHubScreen(
                             color = Color(0xFFB4BCC8),
                             style = MaterialTheme.typography.bodyMedium
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CloudStatusMiniPill(
+                                label = "Saved Msg",
+                                active = s.isAccountConfigured,
+                                modifier = Modifier.weight(1f)
+                            )
+                            CloudStatusMiniPill(
+                                label = "Bot API",
+                                active = s.isBotApiConfigured,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                         if (state.isBackingUpAll) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
@@ -343,7 +368,7 @@ fun CloudHubScreen(
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Text(
-                                        text = "Manage bot",
+                                        text = "Manage cloud",
                                         color = Color.White,
                                         style = MaterialTheme.typography.labelLarge
                                     )
@@ -354,6 +379,15 @@ fun CloudHubScreen(
                 }
             }
 
+            item(key = "cloud_destination_selector") {
+                CloudDestinationSelectorCard(
+                    selectedMode = state.settings.cloudBackendMode,
+                    isBotReady = state.settings.isBotApiConfigured,
+                    isAccountReady = state.settings.isAccountConfigured,
+                    onSelectMode = viewModel::setCloudBackendMode
+                )
+            }
+
             item(key = "cloud_actions_card") {
                 Surface(
                     shape = RoundedCornerShape(26.dp),
@@ -362,10 +396,31 @@ fun CloudHubScreen(
                 ) {
                     Column {
                         SettingsActionRow(
+                            icon = Icons.Outlined.BookmarkBorder,
+                            title = "Sync from Saved Messages",
+                            subtitle = when {
+                                state.isSyncingFromTelegram -> state.syncFromTelegramProgressText
+                                state.settings.isAccountConfigured -> "View & import photos, videos & files from Saved Messages"
+                                else -> "Tap to log into your Telegram account"
+                            },
+                            onClick = {
+                                if (state.settings.isAccountConfigured) viewModel.syncFromSavedMessages(false)
+                                else viewModel.openSubScreen(SubScreen.CONNECT_TELEGRAM)
+                            }
+                        )
+                        SettingsDivider()
+                        SettingsActionRow(
                             icon = Icons.Outlined.CloudDownload,
                             title = "Sync from channel",
-                            subtitle = if (state.isSyncingFromTelegram) state.syncFromTelegramProgressText else "Import new files posted to your channel",
-                            onClick = { viewModel.syncFromTelegramChannel(false) }
+                            subtitle = when {
+                                state.isSyncingFromTelegram -> state.syncFromTelegramProgressText
+                                state.settings.isBotApiConfigured -> "Import new files posted to your Bot channel"
+                                else -> "Tap to connect Bot Token & Channel ID"
+                            },
+                            onClick = {
+                                if (state.settings.isBotApiConfigured) viewModel.syncFromTelegramChannel(false)
+                                else viewModel.openSubScreen(SubScreen.CONNECT_TELEGRAM)
+                            }
                         )
                         SettingsDivider()
                         SettingsActionRow(
@@ -374,20 +429,22 @@ fun CloudHubScreen(
                             subtitle = "Upload pending chunks & scan watched folders",
                             onClick = { viewModel.scheduleBackgroundSyncNow() }
                         )
-                        SettingsDivider()
-                        SettingsActionRow(
-                            icon = Icons.Outlined.Save,
-                            title = "Backup & pin index",
-                            subtitle = "Save encrypted JSON index to Telegram",
-                            onClick = { viewModel.sendBackupIndexToTelegram() }
-                        )
-                        SettingsDivider()
-                        SettingsActionRow(
-                            icon = Icons.Outlined.Restore,
-                            title = "Restore from pinned index",
-                            subtitle = if (state.isRestoringIndex) "Restoring…" else "Recover albums, files & thumbnails",
-                            onClick = { viewModel.restoreFromPinnedIndex() }
-                        )
+                        if (state.settings.isBotApiConfigured) {
+                            SettingsDivider()
+                            SettingsActionRow(
+                                icon = Icons.Outlined.Save,
+                                title = "Backup & pin index",
+                                subtitle = "Save encrypted JSON index to Bot channel",
+                                onClick = { viewModel.sendBackupIndexToTelegram() }
+                            )
+                            SettingsDivider()
+                            SettingsActionRow(
+                                icon = Icons.Outlined.Restore,
+                                title = "Restore from pinned index",
+                                subtitle = if (state.isRestoringIndex) "Restoring…" else "Recover albums, files & thumbnails",
+                                onClick = { viewModel.restoreFromPinnedIndex() }
+                            )
+                        }
                         SettingsDivider()
                         SettingsActionRow(
                             icon = Icons.Outlined.Settings,
@@ -395,6 +452,114 @@ fun CloudHubScreen(
                             subtitle = "Themes, security, transfers and storage",
                             onClick = { viewModel.openSubScreen(SubScreen.SETTINGS) }
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudStatusMiniPill(
+    label: String,
+    active: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = CircleShape,
+        color = Color.White.copy(alpha = if (active) 0.14f else 0.06f),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(if (active) PhotosGreen else Color(0xFF6B7280))
+            )
+            Text(
+                text = "$label · ${if (active) "On" else "Off"}",
+                color = if (active) Color.White else Color(0xFF9CA3AF),
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun CloudDestinationSelectorCard(
+    selectedMode: String,
+    isBotReady: Boolean,
+    isAccountReady: Boolean,
+    onSelectMode: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val glass = LocalLiquidGlass.current
+    val options = listOf(
+        Triple(UserSettings.MODE_ACCOUNT_SAVED, "Saved Msg", isAccountReady),
+        Triple(UserSettings.MODE_BOT_API, "Bot API", isBotReady),
+        Triple(UserSettings.MODE_BOTH, "Both", isAccountReady && isBotReady)
+    )
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Upload destination",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Choose where photos, videos & files upload from this app",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                options.forEach { (mode, label, _) ->
+                    val selected = selectedMode == mode
+                    Surface(
+                        onClick = { onSelectMode(mode) },
+                        shape = CircleShape,
+                        color = if (selected) {
+                            if (glass.isDark) Color(0xFFF3F4F6) else TelefyInk
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("cloud_mode_${mode.lowercase()}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) {
+                                    if (glass.isDark) TelefyInk else Color.White
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -451,16 +616,37 @@ fun ConnectTelegramScreen(
 ) {
     BackHandler(onBack = onBack)
     val glass = LocalLiquidGlass.current
-    var botToken by remember { mutableStateOf(state.settings.telegramBotToken) }
-    var chatId by remember { mutableStateOf(state.settings.telegramChatId) }
-    var customApiUrl by remember { mutableStateOf(state.settings.customBotApiUrl) }
-    var showToken by remember { mutableStateOf(false) }
-    var showCustomEndpoint by remember { mutableStateOf(state.settings.customBotApiUrl.isNotBlank()) }
+    val s = state.settings
+    var selectedMethodTab by remember {
+        mutableStateOf(
+            if (s.isBotApiConfigured && !s.isAccountConfigured && s.cloudBackendMode == UserSettings.MODE_BOT_API) 1 else 0
+        )
+    }
 
-    LaunchedEffect(state.settings.telegramBotToken, state.settings.telegramChatId, state.settings.customBotApiUrl) {
-        if (botToken.isEmpty() && state.settings.telegramBotToken.isNotEmpty()) botToken = state.settings.telegramBotToken
-        if (chatId.isEmpty() && state.settings.telegramChatId.isNotEmpty()) chatId = state.settings.telegramChatId
-        if (customApiUrl.isEmpty() && state.settings.customBotApiUrl.isNotEmpty()) customApiUrl = state.settings.customBotApiUrl
+    // Account login inputs
+    var apiId by remember { mutableStateOf(s.telegramApiId) }
+    var apiHash by remember { mutableStateOf(s.telegramApiHash) }
+    var showApiHash by remember { mutableStateOf(false) }
+    var phone by remember { mutableStateOf(s.telegramAccountPhone) }
+    var otpCode by remember { mutableStateOf("") }
+    var twoFaPassword by remember { mutableStateOf("") }
+    var showTwoFa by remember { mutableStateOf(false) }
+    var editingApiCreds by remember { mutableStateOf(s.telegramApiId.isBlank() || s.telegramApiHash.isBlank()) }
+
+    // Bot API inputs
+    var botToken by remember { mutableStateOf(s.telegramBotToken) }
+    var chatId by remember { mutableStateOf(s.telegramChatId) }
+    var customApiUrl by remember { mutableStateOf(s.customBotApiUrl) }
+    var showToken by remember { mutableStateOf(false) }
+    var showCustomEndpoint by remember { mutableStateOf(s.customBotApiUrl.isNotBlank()) }
+
+    LaunchedEffect(s.telegramBotToken, s.telegramChatId, s.customBotApiUrl, s.telegramApiId, s.telegramApiHash, s.telegramAccountPhone) {
+        if (botToken.isEmpty() && s.telegramBotToken.isNotEmpty()) botToken = s.telegramBotToken
+        if (chatId.isEmpty() && s.telegramChatId.isNotEmpty()) chatId = s.telegramChatId
+        if (customApiUrl.isEmpty() && s.customBotApiUrl.isNotEmpty()) customApiUrl = s.customBotApiUrl
+        if (apiId.isEmpty() && s.telegramApiId.isNotEmpty()) apiId = s.telegramApiId
+        if (apiHash.isEmpty() && s.telegramApiHash.isNotEmpty()) apiHash = s.telegramApiHash
+        if (phone.isEmpty() && s.telegramAccountPhone.isNotEmpty()) phone = s.telegramAccountPhone
     }
 
     Column(
@@ -470,7 +656,7 @@ fun ConnectTelegramScreen(
             .navigationBarsPadding()
     ) {
         SubScreenTopBar(
-            title = "",
+            title = "Connect Telegram",
             onBack = onBack
         )
 
@@ -479,180 +665,657 @@ fun ConnectTelegramScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.weight(1f)
         ) {
-            item(key = "connect_header") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .size(56.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xFF229ED9)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Cloud,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(30.dp)
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.Send,
-                            contentDescription = null,
-                            tint = Color(0xFF229ED9),
-                            modifier = Modifier.size(12.dp)
-                        )
-                    }
-                    Text(
-                        text = "Connect Telegram",
-                        fontSize = 30.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        text = "Use your own Bot Token from @BotFather and private Channel ID. Credentials are encrypted with Android Keystore and stored only on this device.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        lineHeight = 21.sp
-                    )
-                }
-            }
-
-            item(key = "connect_fields") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
-                        value = botToken,
-                        onValueChange = { botToken = it },
-                        label = { Text("Bot Token") },
-                        placeholder = { Text("123456789:AAH...") },
-                        singleLine = true,
-                        visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showToken = !showToken }) {
-                                Icon(
-                                    imageVector = if (showToken) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                    contentDescription = if (showToken) "Hide token" else "Show token"
-                                )
-                            }
-                        },
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("connect_bot_token_input")
-                    )
-
-                    OutlinedTextField(
-                        value = chatId,
-                        onValueChange = { chatId = it },
-                        label = { Text("Channel / Chat ID") },
-                        placeholder = { Text("-1001234567890 or @channel") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("connect_chat_id_input")
-                    )
-
+            item(key = "connect_tabs") {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { showCustomEndpoint = !showCustomEndpoint }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = "Custom Bot API endpoint (optional)",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Icon(
-                            imageVector = if (showCustomEndpoint) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    AnimatedVisibility(visible = showCustomEndpoint) {
-                        OutlinedTextField(
-                            value = customApiUrl,
-                            onValueChange = { customApiUrl = it },
-                            label = { Text("Self-hosted Bot API URL") },
-                            placeholder = { Text("https://api.telegram.org") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(18.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        listOf("Saved Messages", "Bot API").forEachIndexed { idx, title ->
+                            val selected = selectedMethodTab == idx
+                            Surface(
+                                onClick = { selectedMethodTab = idx },
+                                shape = CircleShape,
+                                color = if (selected) {
+                                    if (glass.isDark) Color(0xFFF3F4F6) else TelefyInk
+                                } else Color.Transparent,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag(if (idx == 0) "connect_tab_account" else "connect_tab_bot")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    val dotActive = if (idx == 0) s.isAccountConfigured else s.isBotApiConfigured
+                                    if (dotActive) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(PhotosGreen)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (selected) {
+                                            if (glass.isDark) TelefyInk else Color.White
+                                        } else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            state.telegramTestResult?.let { result ->
-                item(key = "test_result") {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (result.ok) PhotosGreen.copy(alpha = 0.14f) else MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            if (selectedMethodTab == 0) {
+                item(key = "account_header") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (glass.isDark) Color(0xFF2B313B) else TelefyInk),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = if (result.ok) Icons.Rounded.CheckCircle else Icons.Rounded.Close,
+                                imageVector = Icons.Rounded.Bookmark,
                                 contentDescription = null,
-                                tint = if (result.ok) PhotosGreen else MaterialTheme.colorScheme.error
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp)
                             )
+                        }
+                        Text(
+                            text = "Personal Account\n(Saved Messages)",
+                            fontSize = 28.sp,
+                            lineHeight = 32.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Text(
+                            text = "Upload photos, videos & files (up to 2 GB each) directly to your Telegram Saved Messages and view them back inside Telefy.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            lineHeight = 20.sp
+                        )
+                    }
+                }
+
+                item(key = "account_auth_body") {
+                    when (val auth = state.accountAuthState) {
+                        is TelegramAccountAuthState.Connecting -> {
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(20.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                                    Text(
+                                        text = auth.message,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+
+                        is TelegramAccountAuthState.Ready -> {
+                            ConnectedAccountCard(
+                                displayName = auth.displayName,
+                                username = auth.username,
+                                phone = auth.phone,
+                                isSyncing = state.isSyncingFromTelegram,
+                                onSyncNow = { viewModel.syncFromSavedMessages(false) },
+                                onLogout = { viewModel.logoutTelegramAccount() }
+                            )
+                        }
+
+                        is TelegramAccountAuthState.WaitPhoneNumber -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                OutlinedTextField(
+                                    value = phone,
+                                    onValueChange = { phone = it },
+                                    label = { Text("Phone number") },
+                                    placeholder = { Text("+8801XXXXXXXXX") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                    shape = RoundedCornerShape(18.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("account_phone_input")
+                                )
+                                Surface(
+                                    onClick = { viewModel.submitTelegramPhone(phone) },
+                                    shape = CircleShape,
+                                    color = if (glass.isDark) Color(0xFFF3F4F6) else TelefyInk,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(54.dp)
+                                        .testTag("account_send_code_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "Send verification code",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (glass.isDark) TelefyInk else Color.White
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        is TelegramAccountAuthState.WaitCode -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(
+                                    text = "Enter the ${auth.codeLength}-digit code sent to Telegram (${auth.phoneNumber}).",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                OutlinedTextField(
+                                    value = otpCode,
+                                    onValueChange = { otpCode = it.filter { ch -> ch.isDigit() } },
+                                    label = { Text("Verification code") },
+                                    placeholder = { Text("12345") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    shape = RoundedCornerShape(18.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("account_code_input")
+                                )
+                                Surface(
+                                    onClick = { viewModel.submitTelegramCode(otpCode) },
+                                    shape = CircleShape,
+                                    color = if (glass.isDark) Color(0xFFF3F4F6) else TelefyInk,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(54.dp)
+                                        .testTag("account_verify_code_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "Verify & sign in",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (glass.isDark) TelefyInk else Color.White
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    onClick = viewModel::resendTelegramCode,
+                                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                                ) {
+                                    Text("Resend code")
+                                }
+                            }
+                        }
+
+                        is TelegramAccountAuthState.WaitPassword -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(
+                                    text = if (auth.hint.isNotBlank()) "Two-step verification password (Hint: ${auth.hint})"
+                                    else "Enter your Telegram two-step verification (2FA) password.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                OutlinedTextField(
+                                    value = twoFaPassword,
+                                    onValueChange = { twoFaPassword = it },
+                                    label = { Text("2FA Cloud Password") },
+                                    singleLine = true,
+                                    visualTransformation = if (showTwoFa) VisualTransformation.None else PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        IconButton(onClick = { showTwoFa = !showTwoFa }) {
+                                            Icon(
+                                                imageVector = if (showTwoFa) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                                contentDescription = if (showTwoFa) "Hide password" else "Show password"
+                                            )
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(18.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("account_2fa_input")
+                                )
+                                Surface(
+                                    onClick = { viewModel.submitTelegramPassword(twoFaPassword) },
+                                    shape = CircleShape,
+                                    color = if (glass.isDark) Color(0xFFF3F4F6) else TelefyInk,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(54.dp)
+                                        .testTag("account_2fa_submit_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "Unlock account",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (glass.isDark) TelefyInk else Color.White
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        is TelegramAccountAuthState.Idle,
+                        is TelegramAccountAuthState.Error -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                if (auth is TelegramAccountAuthState.Error) {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.errorContainer,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = auth.message,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.padding(14.dp)
+                                        )
+                                    }
+                                }
+
+                                if (s.isAccountConfigured) {
+                                    ConnectedAccountCard(
+                                        displayName = s.telegramAccountDisplayName.ifBlank { "Telegram User" },
+                                        username = s.telegramAccountUsername,
+                                        phone = s.telegramAccountPhone,
+                                        isSyncing = state.isSyncingFromTelegram,
+                                        onSyncNow = {
+                                            if (apiId.isNotBlank() && apiHash.isNotBlank()) {
+                                                viewModel.startTelegramAccountLogin(apiId, apiHash)
+                                            }
+                                            viewModel.syncFromSavedMessages(false)
+                                        },
+                                        onLogout = { viewModel.logoutTelegramAccount() }
+                                    )
+                                } else {
+                                    Surface(
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = if (glass.isDark) Color(0xFF232832) else Color(0xFFF3F4F6),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "Get your free API ID and API Hash at my.telegram.org (API development tools). Stored encrypted only on this device.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            lineHeight = 18.sp,
+                                            modifier = Modifier.padding(14.dp)
+                                        )
+                                    }
+                                    if (editingApiCreds || apiId.isBlank() || apiHash.isBlank()) {
+                                        OutlinedTextField(
+                                            value = apiId,
+                                            onValueChange = { apiId = it.filter { ch -> ch.isDigit() } },
+                                            label = { Text("Telegram API ID") },
+                                            placeholder = { Text("12345678") },
+                                            singleLine = true,
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            shape = RoundedCornerShape(18.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("account_api_id_input")
+                                        )
+                                        OutlinedTextField(
+                                            value = apiHash,
+                                            onValueChange = { apiHash = it },
+                                            label = { Text("Telegram API Hash") },
+                                            placeholder = { Text("0123456789abcdef...") },
+                                            singleLine = true,
+                                            visualTransformation = if (showApiHash) VisualTransformation.None else PasswordVisualTransformation(),
+                                            trailingIcon = {
+                                                IconButton(onClick = { showApiHash = !showApiHash }) {
+                                                    Icon(
+                                                        imageVector = if (showApiHash) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                                        contentDescription = if (showApiHash) "Hide API Hash" else "Show API Hash"
+                                                    )
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(18.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("account_api_hash_input")
+                                        )
+                                    }
+                                    Surface(
+                                        onClick = {
+                                            editingApiCreds = false
+                                            viewModel.startTelegramAccountLogin(apiId, apiHash)
+                                        },
+                                        shape = CircleShape,
+                                        color = if (glass.isDark) Color(0xFFF3F4F6) else TelefyInk,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(56.dp)
+                                            .testTag("account_start_login_button")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = "Continue with Telegram",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                color = if (glass.isDark) TelefyInk else Color.White
+                                            )
+                                        }
+                                    }
+                                    if (!editingApiCreds && apiId.isNotBlank()) {
+                                        TextButton(
+                                            onClick = { editingApiCreds = true },
+                                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                                        ) {
+                                            Text("Edit API ID / Hash")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                item(key = "connect_header") {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF229ED9)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Cloud,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(30.dp)
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Send,
+                                contentDescription = null,
+                                tint = Color(0xFF229ED9),
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                        Text(
+                            text = "Bot API + Channel",
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Text(
+                            text = "Use your own Bot Token from @BotFather and private Channel ID. Credentials are encrypted with Android Keystore and stored only on this device.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            lineHeight = 20.sp
+                        )
+                    }
+                }
+
+                item(key = "connect_fields") {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedTextField(
+                            value = botToken,
+                            onValueChange = { botToken = it },
+                            label = { Text("Bot Token") },
+                            placeholder = { Text("123456789:AAH...") },
+                            singleLine = true,
+                            visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showToken = !showToken }) {
+                                    Icon(
+                                        imageVector = if (showToken) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                        contentDescription = if (showToken) "Hide token" else "Show token"
+                                    )
+                                }
+                            },
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("connect_bot_token_input")
+                        )
+
+                        OutlinedTextField(
+                            value = chatId,
+                            onValueChange = { chatId = it },
+                            label = { Text("Channel / Chat ID") },
+                            placeholder = { Text("-1001234567890 or @channel") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("connect_chat_id_input")
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showCustomEndpoint = !showCustomEndpoint }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
                             Text(
-                                text = result.message,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface
+                                text = "Custom Bot API endpoint (optional)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Icon(
+                                imageVector = if (showCustomEndpoint) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        AnimatedVisibility(visible = showCustomEndpoint) {
+                            OutlinedTextField(
+                                value = customApiUrl,
+                                onValueChange = { customApiUrl = it },
+                                label = { Text("Self-hosted Bot API URL") },
+                                placeholder = { Text("https://api.telegram.org") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+
+                state.telegramTestResult?.let { result ->
+                    item(key = "test_result") {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (result.ok) PhotosGreen.copy(alpha = 0.14f) else MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (result.ok) Icons.Rounded.CheckCircle else Icons.Rounded.Close,
+                                    contentDescription = null,
+                                    tint = if (result.ok) PhotosGreen else MaterialTheme.colorScheme.error
+                                )
+                                Text(
+                                    text = result.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+
+                item(key = "connect_buttons") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.testTelegramConnection(botToken.trim(), chatId.trim(), customApiUrl.trim())
+                            },
+                            enabled = !state.isTestingTelegram && botToken.isNotBlank() && chatId.isNotBlank(),
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .testTag("connect_test_button")
+                        ) {
+                            if (state.isTestingTelegram) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text("Test connection")
+                        }
+
+                        Surface(
+                            onClick = {
+                                viewModel.saveTelegramCredentials(botToken.trim(), chatId.trim(), customApiUrl.trim())
+                                onBack()
+                            },
+                            shape = CircleShape,
+                            color = if (glass.isDark) Color(0xFFF3F4F6) else TelefyInk,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(56.dp)
+                                .testTag("connect_save_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = if (botToken.isNotBlank() && chatId.isNotBlank()) "Save Bot API" else "Clear Bot API",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (glass.isDark) TelefyInk else Color.White
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            item(key = "connect_buttons") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            viewModel.testTelegramConnection(botToken.trim(), chatId.trim(), customApiUrl.trim())
-                        },
-                        enabled = !state.isTestingTelegram && botToken.isNotBlank() && chatId.isNotBlank(),
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("connect_test_button")
-                    ) {
-                        if (state.isTestingTelegram) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Text("Test connection")
-                    }
+            item(key = "connect_destination_card") {
+                CloudDestinationSelectorCard(
+                    selectedMode = s.cloudBackendMode,
+                    isBotReady = s.isBotApiConfigured,
+                    isAccountReady = s.isAccountConfigured,
+                    onSelectMode = viewModel::setCloudBackendMode
+                )
+            }
+        }
+    }
+}
 
-                    Surface(
-                        onClick = {
-                            viewModel.saveTelegramCredentials(botToken.trim(), chatId.trim(), customApiUrl.trim())
-                            onBack()
-                        },
-                        shape = CircleShape,
-                        color = if (glass.isDark) Color(0xFFF3F4F6) else TelefyInk,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(56.dp)
-                            .testTag("connect_save_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = if (botToken.isNotBlank() && chatId.isNotBlank()) "Save & Connect" else "Use Local Mode",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = if (glass.isDark) TelefyInk else Color.White
-                            )
-                        }
+@Composable
+private fun ConnectedAccountCard(
+    displayName: String,
+    username: String,
+    phone: String,
+    isSyncing: Boolean,
+    onSyncNow: () -> Unit,
+    onLogout: () -> Unit
+) {
+    val glass = LocalLiquidGlass.current
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (glass.isDark) Color(0xFFF3F4F6) else TelefyInk,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.PersonOutline,
+                            contentDescription = null,
+                            tint = if (glass.isDark) TelefyInk else Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
                     }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = listOfNotNull(
+                            username.takeIf { it.isNotBlank() }?.let { "@$it" },
+                            phone.takeIf { it.isNotBlank() }
+                        ).joinToString(" · ").ifBlank { "Saved Messages connected" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = "Connected",
+                    tint = PhotosGreen
+                )
+            }
+            Text(
+                text = "Files, photos & videos uploaded in Saved Messages mode go straight to your personal Telegram Saved Messages (up to 2 GB each).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                lineHeight = 18.sp
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    onClick = onSyncNow,
+                    shape = CircleShape,
+                    color = if (glass.isDark) Color(0xFFF3F4F6) else TelefyInk,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("account_sync_saved_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (isSyncing) "Syncing…" else "Sync Saved Msg",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = if (glass.isDark) TelefyInk else Color.White
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = onLogout,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("account_logout_button")
+                ) {
+                    Text("Log out")
                 }
             }
         }

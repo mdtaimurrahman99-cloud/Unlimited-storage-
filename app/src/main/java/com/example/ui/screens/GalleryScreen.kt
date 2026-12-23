@@ -891,7 +891,16 @@ private fun CloudPhotosGridContent(
                                 )
                                 if (state.settings.isTelegramConfigured) {
                                     IconButton(
-                                        onClick = { viewModel.syncFromTelegramChannel(silent = false) }
+                                        onClick = {
+                                            if (state.settings.usesSavedMessagesUpload) {
+                                                viewModel.syncFromSavedMessages(silent = false)
+                                            }
+                                            if (state.settings.isBotApiConfigured &&
+                                                (state.settings.usesBotApiUpload || !state.settings.usesSavedMessagesUpload)
+                                            ) {
+                                                viewModel.syncFromTelegramChannel(silent = false)
+                                            }
+                                        }
                                     ) {
                                         Icon(Icons.Outlined.CloudSync, contentDescription = "Sync from Telegram")
                                     }

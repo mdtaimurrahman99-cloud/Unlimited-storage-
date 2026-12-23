@@ -8,6 +8,7 @@ import com.example.data.local.DeviceFileItem
 import com.example.data.local.DeviceStorageBrowser
 import com.example.data.local.FileEntity
 import com.example.data.local.FolderEntity
+import com.example.data.preferences.UserSettings
 import com.example.data.telegram.TelegramBotClient
 import com.example.data.worker.UploadActionReceiver
 import com.example.ui.utils.FileCategory
@@ -450,5 +451,61 @@ class TelefyCoreUnitTest {
             DeviceStorageBrowser.listDirectory(testFolder, showHidden = true, sortBy = "NAME", sortAsc = true, showFoldersFirst = true)
         }
         assertEquals(listOf("Pictures", ".secret", "note.txt"), withHidden.map { it.name })
+    }
+
+    @Test
+    fun userSettings_dualModeRouting_handlesBotAccountAndBoth() {
+        val none = UserSettings()
+        assertFalse(none.isBotApiConfigured)
+        assertFalse(none.isAccountConfigured)
+        assertFalse(none.isTelegramConfigured)
+        assertFalse(none.usesBotApiUpload)
+        assertFalse(none.usesSavedMessagesUpload)
+        assertEquals("Not connected", none.activeCloudSummary)
+
+        val botOnly = UserSettings(
+            telegramBotToken = "123:ABC",
+            telegramChatId = "-100123456",
+            cloudBackendMode = UserSettings.MODE_ACCOUNT_SAVED
+        )
+        assertTrue(botOnly.isBotApiConfigured)
+        assertFalse(botOnly.isAccountConfigured)
+        assertTrue(botOnly.isTelegramConfigured)
+        assertTrue(botOnly.usesBotApiUpload)
+        assertFalse(botOnly.usesSavedMessagesUpload)
+        assertEquals("Bot API + Channel", botOnly.activeCloudSummary)
+
+        val accountOnly = UserSettings(
+            telegramAccountConnected = true,
+            telegramAccountUserId = 987654321L,
+            cloudBackendMode = UserSettings.MODE_BOT_API
+        )
+        assertFalse(accountOnly.isBotApiConfigured)
+        assertTrue(accountOnly.isAccountConfigured)
+        assertTrue(accountOnly.isTelegramConfigured)
+        assertFalse(accountOnly.usesBotApiUpload)
+        assertTrue(accountOnly.usesSavedMessagesUpload)
+        assertEquals("Saved Messages", accountOnly.activeCloudSummary)
+
+        val bothPickBot = UserSettings(
+            telegramBotToken = "123:ABC",
+            telegramChatId = "-100123456",
+            telegramAccountConnected = true,
+            telegramAccountUserId = 987654321L,
+            cloudBackendMode = UserSettings.MODE_BOT_API
+        )
+        assertTrue(bothPickBot.usesBotApiUpload)
+        assertFalse(bothPickBot.usesSavedMessagesUpload)
+        assertEquals("Bot API + Channel", bothPickBot.activeCloudSummary)
+
+        val bothPickAccount = bothPickBot.copy(cloudBackendMode = UserSettings.MODE_ACCOUNT_SAVED)
+        assertFalse(bothPickAccount.usesBotApiUpload)
+        assertTrue(bothPickAccount.usesSavedMessagesUpload)
+        assertEquals("Saved Messages", bothPickAccount.activeCloudSummary)
+
+        val bothActive = bothPickBot.copy(cloudBackendMode = UserSettings.MODE_BOTH)
+        assertTrue(bothActive.usesBotApiUpload)
+        assertTrue(bothActive.usesSavedMessagesUpload)
+        assertEquals("Bot API + Saved Messages", bothActive.activeCloudSummary)
     }
 }

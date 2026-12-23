@@ -26,6 +26,8 @@ import com.example.data.local.FolderEntity
 import com.example.data.local.TelefyDao
 import com.example.data.preferences.AppPreferences
 import com.example.data.preferences.UserSettings
+import com.example.data.telegram.TelegramAccountAuthState
+import com.example.data.telegram.TelegramAccountClient
 import com.example.data.telegram.TelegramBotClient
 import com.example.data.telegram.TelegramConnectionResult
 import com.example.ui.utils.Formatters
@@ -75,13 +77,15 @@ class TelefyRepository(
     private val context: Context,
     private val dao: TelefyDao,
     private val prefs: AppPreferences,
-    private val telegramClient: TelegramBotClient = TelegramBotClient()
+    private val telegramClient: TelegramBotClient = TelegramBotClient(),
+    val accountClient: TelegramAccountClient = TelegramAccountClient(context)
 ) {
     val foldersFlow: Flow<List<FolderEntity>> = dao.observeAllFolders()
     val filesFlow: Flow<List<FileEntity>> = dao.observeAllFiles()
     val chunksFlow: Flow<List<ChunkEntity>> = dao.observeAllChunks()
     val activityLogsFlow: Flow<List<ActivityLogEntity>> = dao.observeActivityLogs()
     val settingsFlow: Flow<UserSettings> = prefs.settingsFlow
+    val accountAuthState: StateFlow<TelegramAccountAuthState> = accountClient.authState
 
     private val _transfers = MutableStateFlow<List<TransferTask>>(emptyList())
     val transfersFlow: StateFlow<List<TransferTask>> = _transfers.asStateFlow()
@@ -385,17 +389,33 @@ class TelefyRepository(
             }
         }
 
-        // Recover from Telegram Cloud when file_id and credentials exist
+        // Recover from Telegram Cloud (Bot API or Saved Messages) when remote ID exists
         val tgId = chunk.telegramFileId ?: if (file.chunkCount <= 1) file.telegramFileId else null
-        if (!tgId.isNullOrBlank() && settings.isTelegramConfigured) {
-            val restoredDir = File(chunksRootDir, file.id).apply { mkdirs() }
-            val ext = if (chunk.isEncrypted) "enc" else "bin"
-            val restoredFile = File(restoredDir, "part_%03d.$ext".format(chunk.chunkIndex))
+        val savedRemoteId = chunk.savedRemoteFileId ?: if (file.chunkCount <= 1) file.savedRemoteFileId else null
+        val savedTdId = chunk.savedTdFileId ?: if (file.chunkCount <= 1) file.savedTdFileId else null
+
+        val restoredDir = File(chunksRootDir, file.id).apply { mkdirs() }
+        val ext = if (chunk.isEncrypted) "enc" else "bin"
+        val restoredFile = File(restoredDir, "part_%03d.$ext".format(chunk.chunkIndex))
+
+        if (!tgId.isNullOrBlank() && settings.isBotApiConfigured) {
             val ok = telegramClient.downloadFile(
                 botToken = settings.telegramBotToken,
                 telegramFileId = tgId,
                 destination = restoredFile,
                 baseUrl = settings.customBotApiUrl.ifBlank { null }
+            )
+            if (ok && restoredFile.exists() && restoredFile.length() > 0L) {
+                dao.upsertChunks(listOf(chunk.copy(localPath = restoredFile.absolutePath)))
+                return restoredFile
+            }
+        }
+
+        if ((!savedRemoteId.isNullOrBlank() || (savedTdId ?: 0) > 0) && accountClient.isReady) {
+            val ok = accountClient.downloadSavedMessageFile(
+                remoteFileId = savedRemoteId,
+                tdFileId = savedTdId,
+                destination = restoredFile
             )
             if (ok && restoredFile.exists() && restoredFile.length() > 0L) {
                 dao.upsertChunks(listOf(chunk.copy(localPath = restoredFile.absolutePath)))
@@ -410,7 +430,7 @@ class TelefyRepository(
         val tgThumbId = file.thumbnailTelegramFileId
         if (!tgThumbId.isNullOrBlank()) {
             val settings = prefs.settingsFlow.first()
-            if (settings.isTelegramConfigured) {
+            if (settings.isBotApiConfigured) {
                 val dest = File(thumbsRootDir, "${file.id}_thumb.jpg")
                 val ok = telegramClient.downloadFile(
                     botToken = settings.telegramBotToken,
@@ -567,13 +587,13 @@ class TelefyRepository(
         val settings = prefs.settingsFlow.first()
         val requestedChunkMb = chunkSizeMbOverride ?: settings.chunkSizeMb
         val rawChunkBytes = requestedChunkMb.toLong().coerceAtLeast(1L) * 1024L * 1024L
-        // Enforce 19 MB max chunk size for standard Bot API (20 MB getFile download limit);
-        // allow larger chunks only when a custom Bot API endpoint URL is configured.
+        // Enforce 19 MB max chunk size whenever Bot API upload is active;
+        // Saved Messages (MTProto / TDLib) supports up to 2 GB natively without splitting.
         val customBaseUrl = settings.customBotApiUrl.ifBlank { null }
-        val boundedChunkBytes = if (settings.isTelegramConfigured) {
-            TelegramBotClient.clampChunkBytes(rawChunkBytes, customBaseUrl)
-        } else {
-            rawChunkBytes
+        val boundedChunkBytes = when {
+            settings.usesBotApiUpload -> TelegramBotClient.clampChunkBytes(rawChunkBytes, customBaseUrl)
+            settings.usesSavedMessagesUpload -> 1900L * 1024L * 1024L
+            else -> rawChunkBytes
         }
         val shouldEncryptAll = isVault || settings.encryptAllFiles
         val effectiveChunkBytes = boundedChunkBytes
@@ -581,12 +601,13 @@ class TelefyRepository(
         for (uri in uris) {
             val (name, reportedSize, mimeType) = Formatters.queryUriMeta(context, uri)
             val taskId = UUID.randomUUID().toString()
+            val cloudLabel = settings.activeCloudSummary
             val modeLabel = when {
-                isVault && settings.isTelegramConfigured -> "AES-256 + Telegram"
+                isVault && settings.isTelegramConfigured -> "AES-256 + $cloudLabel"
                 isVault -> "AES-256 Vault"
-                shouldEncryptAll && settings.isTelegramConfigured -> "Encrypted + Telegram"
+                shouldEncryptAll && settings.isTelegramConfigured -> "Encrypted + $cloudLabel"
                 shouldEncryptAll -> "Encrypted Local"
-                settings.isTelegramConfigured -> "Telegram Cloud"
+                settings.isTelegramConfigured -> cloudLabel
                 else -> "Local Storage"
             }
             val initialTotal = if (reportedSize > 0) reportedSize else 1L
@@ -728,9 +749,15 @@ class TelefyRepository(
 
         var firstTelegramFileId: String? = null
         var firstTelegramMsgId: Long? = null
+        var firstSavedMsgId: Long? = null
+        var firstSavedRemoteId: String? = null
+        var firstSavedTdId: Int? = null
         var thumbLocalPath: String? = null
         var thumbTgFileId: String? = null
-        var allChunksSyncedToTelegram = settings.isTelegramConfigured
+        val wantBot = settings.usesBotApiUpload
+        val wantSaved = settings.usesSavedMessagesUpload && accountClient.isReady
+        var allChunksSyncedBot = wantBot
+        var allChunksSyncedSaved = wantSaved
 
         while (!reachedEof) {
             if (cancelledTaskIds.contains(taskId)) {
@@ -822,63 +849,127 @@ class TelefyRepository(
             // Persist chunk row early so crashes/kills can resume cleanly from Room
             var tgFileId: String? = null
             var tgMsgId: Long? = null
+            var savedMsgId: Long? = null
+            var savedRemoteId: String? = null
+            var savedTdId: Int? = null
             var chunkStatus = "PENDING"
             var chunkRetries = 0
             var chunkLastError: String? = null
 
-            if (settings.isTelegramConfigured) {
+            if (wantBot || wantSaved) {
                 val networkBlocked = checkNetworkAllowance(settings, finalChunkFile.length())
                 if (networkBlocked != null) {
-                    allChunksSyncedToTelegram = false
+                    if (wantBot) allChunksSyncedBot = false
+                    if (wantSaved) allChunksSyncedSaved = false
                     chunkStatus = "PENDING"
                     chunkLastError = networkBlocked
                 } else {
                     val estChunks = ((maxOf(reportedSize, totalBytesRead) + effectiveChunkBytes - 1) / effectiveChunkBytes)
                         .toInt().coerceAtLeast(chunkIndex + 1)
-                    updateTask(taskId) {
-                        it.copy(
-                            currentChunk = chunkIndex + 1,
-                            totalChunks = estChunks,
-                            detailMessage = "Chunk ${chunkIndex + 1}/$estChunks • Uploading to Telegram..."
-                        )
-                    }
                     val uploadName = if (estChunks > 1) "${fileName}.part%03d".format(chunkIndex) else fileName
-                    val res = telegramClient.sendDocumentWithRetry(
-                        botToken = settings.telegramBotToken,
-                        chatId = settings.telegramChatId,
-                        file = finalChunkFile,
-                        uploadFileName = if (shouldEncrypt) "enc_${fileId.take(6)}_p$chunkIndex.enc" else uploadName,
-                        caption = "Telefy • ${if (isVault) "Encrypted Vault" else fileName} (${chunkIndex + 1})",
-                        baseUrl = customBaseUrl,
-                        maxAttempts = 4,
-                        onAttemptFailed = { attempt, err, waitSec ->
-                            chunkRetries = attempt
-                            chunkLastError = if (waitSec > 0) "$err (retry in ${waitSec}s)" else err
-                            updateTask(taskId) {
-                                it.copy(detailMessage = "Chunk ${chunkIndex + 1} retry #$attempt (${waitSec}s wait)...")
+                    val captionText = "Telefy • ${if (isVault) "Encrypted Vault" else fileName}${if (estChunks > 1) " (${chunkIndex + 1})" else ""}"
+
+                    var anyChunkUploaded = false
+                    var anyChunkFailed = false
+
+                    if (wantBot) {
+                        updateTask(taskId) {
+                            it.copy(
+                                currentChunk = chunkIndex + 1,
+                                totalChunks = estChunks,
+                                detailMessage = "Chunk ${chunkIndex + 1}/$estChunks • Uploading to Bot Channel..."
+                            )
+                        }
+                        val res = telegramClient.sendDocumentWithRetry(
+                            botToken = settings.telegramBotToken,
+                            chatId = settings.telegramChatId,
+                            file = finalChunkFile,
+                            uploadFileName = if (shouldEncrypt) "enc_${fileId.take(6)}_p$chunkIndex.enc" else uploadName,
+                            caption = captionText,
+                            baseUrl = customBaseUrl,
+                            maxAttempts = 4,
+                            onAttemptFailed = { attempt, err, waitSec ->
+                                chunkRetries = attempt
+                                chunkLastError = if (waitSec > 0) "$err (retry in ${waitSec}s)" else err
+                                updateTask(taskId) {
+                                    it.copy(detailMessage = "Bot retry #$attempt (${waitSec}s wait)...")
+                                }
                             }
-                        }
-                    )
-                    if (res.ok && res.fileId != null) {
-                        tgFileId = res.fileId
-                        tgMsgId = res.messageId
-                        chunkStatus = "COMPLETED"
-                        chunkLastError = null
-                        recordUploadDataIfMetered(finalChunkFile.length())
-                        if (firstTelegramFileId == null) {
-                            firstTelegramFileId = res.fileId
-                            firstTelegramMsgId = res.messageId
-                        }
-                    } else {
-                        allChunksSyncedToTelegram = false
-                        chunkStatus = "FAILED"
-                        chunkLastError = res.error ?: "API error"
-                        log(
-                            action = "Telegram Fallback",
-                            detail = "Chunk ${chunkIndex + 1} of $fileName queued locally (${res.error ?: "API error"}).",
-                            level = "WARN",
-                            fileId = fileId
                         )
+                        if (res.ok && res.fileId != null) {
+                            tgFileId = res.fileId
+                            tgMsgId = res.messageId
+                            anyChunkUploaded = true
+                            recordUploadDataIfMetered(finalChunkFile.length())
+                            if (firstTelegramFileId == null) {
+                                firstTelegramFileId = res.fileId
+                                firstTelegramMsgId = res.messageId
+                            }
+                        } else {
+                            allChunksSyncedBot = false
+                            anyChunkFailed = true
+                            chunkLastError = res.error ?: "Bot API error"
+                            log(
+                                action = "Bot Channel Fallback",
+                                detail = "Chunk ${chunkIndex + 1} of $fileName queued locally (${res.error ?: "API error"}).",
+                                level = "WARN",
+                                fileId = fileId
+                            )
+                        }
+                    }
+
+                    if (wantSaved) {
+                        updateTask(taskId) {
+                            it.copy(
+                                currentChunk = chunkIndex + 1,
+                                totalChunks = estChunks,
+                                detailMessage = "Uploading to Saved Messages..."
+                            )
+                        }
+                        val savedRes = accountClient.uploadFileToSavedMessages(
+                            file = finalChunkFile,
+                            fileName = if (shouldEncrypt) "enc_${fileId.take(6)}_p$chunkIndex.enc" else uploadName,
+                            mimeType = if (shouldEncrypt) "application/octet-stream" else mimeType,
+                            caption = captionText,
+                            isEncrypted = shouldEncrypt,
+                            onProgress = { written, total ->
+                                updateTask(taskId) {
+                                    it.copy(
+                                        processedBytes = written.coerceAtMost(total.coerceAtLeast(1L)),
+                                        totalBytes = total.coerceAtLeast(it.totalBytes),
+                                        detailMessage = "Saved Messages • ${Formatters.formatBytes(written)} / ${Formatters.formatBytes(total)}"
+                                    )
+                                }
+                            }
+                        )
+                        if (savedRes.ok && savedRes.messageId != null) {
+                            savedMsgId = savedRes.messageId
+                            savedRemoteId = savedRes.remoteFileId
+                            savedTdId = savedRes.tdFileId
+                            anyChunkUploaded = true
+                            recordUploadDataIfMetered(finalChunkFile.length())
+                            if (firstSavedMsgId == null) {
+                                firstSavedMsgId = savedRes.messageId
+                                firstSavedRemoteId = savedRes.remoteFileId
+                                firstSavedTdId = savedRes.tdFileId
+                            }
+                        } else {
+                            allChunksSyncedSaved = false
+                            anyChunkFailed = true
+                            chunkLastError = savedRes.error ?: "Saved Messages upload error"
+                            log(
+                                action = "Saved Messages Fallback",
+                                detail = "Part ${chunkIndex + 1} of $fileName failed (${savedRes.error ?: "TDLib error"}).",
+                                level = "WARN",
+                                fileId = fileId
+                            )
+                        }
+                    }
+
+                    chunkStatus = when {
+                        anyChunkUploaded && !anyChunkFailed -> "COMPLETED"
+                        anyChunkUploaded && anyChunkFailed -> "COMPLETED"
+                        else -> "FAILED"
                     }
                 }
             }
@@ -886,6 +977,9 @@ class TelefyRepository(
             chunkEntities += pendingChunk.copy(
                 telegramFileId = tgFileId,
                 telegramMessageId = tgMsgId,
+                savedMessageId = savedMsgId,
+                savedRemoteFileId = savedRemoteId,
+                savedTdFileId = savedTdId,
                 uploadStatus = chunkStatus,
                 retryCount = chunkRetries,
                 lastError = chunkLastError
@@ -894,8 +988,8 @@ class TelefyRepository(
             if (chunkPlainBytes == 0L) break
         }
 
-        // Upload small thumbnail separately when configured so restore previews show immediately
-        if (thumbLocalPath != null && settings.isTelegramConfigured && checkNetworkAllowance(settings, 128_000L) == null) {
+        // Upload small thumbnail separately when Bot API channel is active so restore previews show immediately
+        if (thumbLocalPath != null && wantBot && checkNetworkAllowance(settings, 128_000L) == null) {
             val thumbFile = File(thumbLocalPath)
             if (thumbFile.exists() && thumbFile.length() > 0L) {
                 val thumbRes = telegramClient.sendDocumentWithRetry(
@@ -932,11 +1026,16 @@ class TelefyRepository(
             storedMime = "application/octet-stream"
         }
 
+        val botOk = allChunksSyncedBot && firstTelegramFileId != null
+        val savedOk = allChunksSyncedSaved && firstSavedMsgId != null
         val storageMode = when {
             isVault -> "ENCRYPTED_VAULT"
-            allChunksSyncedToTelegram && firstTelegramFileId != null -> "TELEGRAM_SYNCED"
+            botOk && savedOk -> "TELEGRAM_BOTH"
+            savedOk -> "TELEGRAM_SAVED_MESSAGES"
+            botOk -> "TELEGRAM_SYNCED"
             else -> "LOCAL_FALLBACK"
         }
+        val verifiedCloud = (botOk || !wantBot) && (savedOk || !wantSaved) && (botOk || savedOk)
 
         val entity = FileEntity(
             id = fileId,
@@ -953,11 +1052,14 @@ class TelefyRepository(
             chunkSizeBytes = effectiveChunkBytes,
             telegramFileId = firstTelegramFileId,
             telegramMessageId = firstTelegramMsgId,
+            savedMessageId = firstSavedMsgId,
+            savedRemoteFileId = firstSavedRemoteId,
+            savedTdFileId = firstSavedTdId,
             storageMode = storageMode,
             sha256 = fullFileDigest.digest().joinToString("") { "%02x".format(it) },
             thumbnailTelegramFileId = thumbTgFileId,
             thumbnailLocalPath = thumbLocalPath,
-            isVerified = allChunksSyncedToTelegram && firstTelegramFileId != null,
+            isVerified = verifiedCloud,
             createdAt = now,
             updatedAt = now
         )
@@ -1483,6 +1585,236 @@ class TelefyRepository(
         cleared
     }
 
+    // Telegram Account (Saved Messages / TDLib) Helpers
+    suspend fun restoreTelegramAccountIfSaved() = withContext(Dispatchers.IO) {
+        val settings = prefs.settingsFlow.first()
+        val apiId = settings.telegramApiId.toIntOrNull() ?: 0
+        if (apiId > 0 && settings.telegramApiHash.isNotBlank()) {
+            accountClient.restoreIfSessionExists(apiId, settings.telegramApiHash)
+        }
+    }
+
+    suspend fun startTelegramAccountLogin(apiId: Int, apiHash: String): Result<Unit> {
+        prefs.setTelegramApiCredentials(apiId.toString(), apiHash)
+        return accountClient.start(apiId, apiHash)
+    }
+
+    suspend fun submitTelegramPhone(phone: String): Result<Unit> =
+        accountClient.submitPhoneNumber(phone)
+
+    suspend fun submitTelegramCode(code: String): Result<Unit> =
+        accountClient.submitAuthCode(code)
+
+    suspend fun submitTelegramPassword(password: String): Result<Unit> =
+        accountClient.submitPassword(password)
+
+    suspend fun resendTelegramCode(): Result<Unit> =
+        accountClient.resendAuthCode()
+
+    suspend fun persistTelegramAccountReady(state: TelegramAccountAuthState.Ready) {
+        prefs.setTelegramAccountSession(
+            userId = state.userId,
+            displayName = state.displayName,
+            username = state.username,
+            phone = state.phone,
+            connected = true
+        )
+        val current = prefs.settingsFlow.first()
+        if (!current.isBotApiConfigured) {
+            prefs.setCloudBackendMode(UserSettings.MODE_ACCOUNT_SAVED)
+        }
+        log(
+            action = "Telegram Account Connected",
+            detail = "Signed in as ${state.displayName} (Saved Messages ready).",
+            level = "SUCCESS"
+        )
+    }
+
+    suspend fun logoutTelegramAccount() {
+        accountClient.logOut()
+        prefs.clearTelegramAccountSession()
+        val current = prefs.settingsFlow.first()
+        if (current.isBotApiConfigured && current.cloudBackendMode != UserSettings.MODE_BOT_API) {
+            prefs.setCloudBackendMode(UserSettings.MODE_BOT_API)
+        }
+        log(
+            action = "Telegram Account Signed Out",
+            detail = "Cleared Saved Messages session from this device.",
+            level = "INFO"
+        )
+    }
+
+    suspend fun setCloudBackendMode(mode: String) {
+        prefs.setCloudBackendMode(mode)
+    }
+
+    suspend fun syncMediaFromSavedMessages(
+        onProgress: (done: Int, total: Int, currentName: String) -> Unit = { _, _, _ -> }
+    ): Result<TelegramChannelSyncSummary> = withContext(Dispatchers.IO) {
+        val settings = prefs.settingsFlow.first()
+        if (!settings.isAccountConfigured && !accountClient.isReady) {
+            return@withContext Result.failure(
+                IllegalStateException("Log into your Telegram account first to sync Saved Messages.")
+            )
+        }
+        if (!accountClient.isReady) {
+            val apiId = settings.telegramApiId.toIntOrNull() ?: 0
+            if (apiId > 0 && settings.telegramApiHash.isNotBlank()) {
+                accountClient.restoreIfSessionExists(apiId, settings.telegramApiHash)
+            }
+            if (!accountClient.isReady) {
+                return@withContext Result.failure(
+                    IllegalStateException("Saved Messages session is still connecting. Please try again in a moment.")
+                )
+            }
+        }
+
+        val listRes = accountClient.listSavedMessagesFiles(maxMessagesToScan = 300)
+        val items = listRes.getOrElse { return@withContext Result.failure(it) }
+        val existingFiles = dao.getAllFilesOnce()
+        val existingSavedMsgIds = existingFiles.mapNotNull { it.savedMessageId }.toMutableSet()
+        val existingSavedRemoteIds = existingFiles.mapNotNull { it.savedRemoteFileId }.toMutableSet()
+
+        if (items.isEmpty()) {
+            prefs.setLastSavedMsgSyncAt(System.currentTimeMillis())
+            return@withContext Result.success(
+                TelegramChannelSyncSummary(0, 0, 0, 0, 0, "Saved Messages")
+            )
+        }
+
+        var imported = 0
+        var skipped = 0
+        var failed = 0
+
+        items.forEachIndexed { idx, item ->
+            onProgress(idx, items.size, item.fileName)
+            if (item.messageId in existingSavedMsgIds || item.remoteFileId in existingSavedRemoteIds) {
+                skipped++
+                return@forEachIndexed
+            }
+
+            val fileId = UUID.randomUUID().toString()
+            val dir = File(chunksRootDir, fileId).apply { mkdirs() }
+            val dest = File(dir, "part_000.bin")
+            val taskId = UUID.randomUUID().toString()
+
+            addOrUpdateTask(
+                TransferTask(
+                    id = taskId,
+                    fileName = item.fileName,
+                    direction = TransferDirection.DOWNLOAD,
+                    status = TransferStatus.RUNNING,
+                    totalBytes = item.fileSize.coerceAtLeast(1L),
+                    processedBytes = 0L,
+                    currentChunk = 1,
+                    totalChunks = 1,
+                    modeLabel = "Saved Messages",
+                    detailMessage = "Downloading from Saved Messages..."
+                )
+            )
+
+            val ok = accountClient.downloadSavedMessageFile(
+                remoteFileId = item.remoteFileId,
+                tdFileId = item.tdFileId,
+                destination = dest,
+                onProgress = { dl, total ->
+                    updateTask(taskId) {
+                        it.copy(
+                            processedBytes = dl,
+                            totalBytes = if (total > 0L) total else it.totalBytes
+                        )
+                    }
+                }
+            )
+
+            if (!ok || !dest.exists() || dest.length() <= 0L) {
+                failed++
+                dest.delete()
+                dir.delete()
+                updateTask(taskId) {
+                    it.copy(status = TransferStatus.FAILED, detailMessage = "Download failed")
+                }
+                return@forEachIndexed
+            }
+
+            val actualSize = dest.length()
+            val sha = computeFileSha256(dest)
+            var thumbPath: String? = null
+            if (item.mimeType.startsWith("image/", ignoreCase = true)) {
+                val thumbDest = File(thumbsRootDir, "${fileId}_thumb.jpg")
+                TelegramBotClient.generateThumbnailFile(dest, thumbDest)?.let {
+                    thumbPath = it.absolutePath
+                }
+            }
+            val createdMs = if (item.dateSeconds > 0L) item.dateSeconds * 1000L else System.currentTimeMillis()
+            val nowMs = System.currentTimeMillis()
+
+            dao.upsertFile(
+                FileEntity(
+                    id = fileId,
+                    name = item.fileName,
+                    mimeType = item.mimeType,
+                    sizeBytes = actualSize,
+                    folderId = null,
+                    isSplit = false,
+                    chunkCount = 1,
+                    chunkSizeBytes = actualSize.coerceAtLeast(1L),
+                    savedMessageId = item.messageId,
+                    savedRemoteFileId = item.remoteFileId,
+                    savedTdFileId = item.tdFileId,
+                    storageMode = "TELEGRAM_SAVED_MESSAGES",
+                    sha256 = sha,
+                    caption = item.caption,
+                    thumbnailLocalPath = thumbPath,
+                    isVerified = true,
+                    createdAt = createdMs,
+                    updatedAt = nowMs
+                )
+            )
+            dao.upsertChunks(
+                listOf(
+                    ChunkEntity(
+                        id = UUID.randomUUID().toString(),
+                        fileId = fileId,
+                        chunkIndex = 0,
+                        sizeBytes = actualSize,
+                        localPath = dest.absolutePath,
+                        savedMessageId = item.messageId,
+                        savedRemoteFileId = item.remoteFileId,
+                        savedTdFileId = item.tdFileId,
+                        sha256 = sha,
+                        isEncrypted = false,
+                        uploadStatus = "COMPLETED"
+                    )
+                )
+            )
+            existingSavedMsgIds += item.messageId
+            existingSavedRemoteIds += item.remoteFileId
+            imported++
+            updateTask(taskId) {
+                it.copy(status = TransferStatus.COMPLETED, processedBytes = actualSize, detailMessage = "Synced from Saved Messages")
+            }
+        }
+
+        prefs.setLastSavedMsgSyncAt(System.currentTimeMillis())
+        onProgress(items.size, items.size, "")
+        log(
+            action = "Saved Messages Sync",
+            detail = "Imported $imported new file(s), $skipped existing, $failed failed.",
+            level = if (failed == 0) "SUCCESS" else "WARN"
+        )
+        Result.success(
+            TelegramChannelSyncSummary(
+                importedCount = imported,
+                skippedExistingCount = skipped,
+                skippedTooLargeCount = 0,
+                failedCount = failed,
+                totalFoundCount = items.size,
+                matchedChatTitle = "Saved Messages"
+            )
+        )
+    }
+
     // Telegram & Backup Index
     suspend fun testTelegramConnection(
         token: String,
@@ -1518,8 +1850,8 @@ class TelefyRepository(
 
     suspend fun sendEncryptedIndexBackupAndPin(): Result<String> = withContext(Dispatchers.IO) {
         val settings = prefs.settingsFlow.first()
-        if (!settings.isTelegramConfigured) {
-            return@withContext Result.failure(IllegalStateException("Configure Telegram Bot Token & Chat ID first."))
+        if (!settings.isBotApiConfigured) {
+            return@withContext Result.failure(IllegalStateException("Configure Telegram Bot Token & Chat ID first to pin an index backup."))
         }
         val customBaseUrl = settings.customBotApiUrl.ifBlank { null }
         val rawJson = exportBackupIndexJson()
@@ -1562,8 +1894,8 @@ class TelefyRepository(
 
     suspend fun restoreFromPinnedTelegramIndex(): Result<BackupIndexImportResult> = withContext(Dispatchers.IO) {
         val settings = prefs.settingsFlow.first()
-        if (!settings.isTelegramConfigured) {
-            return@withContext Result.failure(IllegalStateException("Connect Telegram Bot Token & Channel ID first."))
+        if (!settings.isBotApiConfigured) {
+            return@withContext Result.failure(IllegalStateException("Connect Telegram Bot Token & Channel ID first to restore a pinned index."))
         }
         val customBaseUrl = settings.customBotApiUrl.ifBlank { null }
         val fetchRes = telegramClient.fetchPinnedIndexDocument(
@@ -1729,9 +2061,9 @@ class TelefyRepository(
         onProgress: (done: Int, total: Int, currentName: String) -> Unit = { _, _, _ -> }
     ): Result<TelegramChannelSyncSummary> = withContext(Dispatchers.IO) {
         val settings = prefs.settingsFlow.first()
-        if (!settings.isTelegramConfigured) {
+        if (!settings.isBotApiConfigured) {
             return@withContext Result.failure(
-                IllegalStateException("Connect Telegram Bot Token & Channel ID in Backup tab first.")
+                IllegalStateException("Connect Telegram Bot Token & Channel ID in Cloud tab first.")
             )
         }
 
@@ -2100,8 +2432,8 @@ class TelefyRepository(
                 )
             }
 
-            // Auto-upload directly to Telegram when configured & within network/data-limit constraints
-            val canUploadNow = settings.isTelegramConfigured && checkNetworkAllowance(settings, actualSize) == null
+            // Auto-upload directly to Telegram Bot API when configured & within network/data-limit constraints
+            val canUploadNow = settings.usesBotApiUpload && checkNetworkAllowance(settings, actualSize) == null
             val finalChunks = if (canUploadNow) {
                 val updated = mutableListOf<ChunkEntity>()
                 for (chunk in chunkList) {
@@ -2258,14 +2590,22 @@ class TelefyRepository(
         val settings = prefs.settingsFlow.first()
         if (!settings.isTelegramConfigured) {
             return@withContext Result.failure(
-                IllegalStateException("Connect Telegram Bot Token & Channel ID in Backup tab first to sync all photos to cloud.")
+                IllegalStateException("Connect a Telegram Bot Channel or Telegram Account (Saved Messages) first.")
+            )
+        }
+
+        val wantBot = settings.usesBotApiUpload
+        val wantSaved = settings.usesSavedMessagesUpload && accountClient.isReady
+        if (!wantBot && !wantSaved) {
+            return@withContext Result.failure(
+                IllegalStateException("Selected Telegram destination is still connecting. Open Cloud tab to check status.")
             )
         }
 
         val pendingFiles = dao.getAllFilesOnce().filter { file ->
             !file.isVault &&
                 !file.isTrashed &&
-                file.telegramFileId.isNullOrBlank() &&
+                ((wantBot && file.telegramFileId.isNullOrBlank()) || (wantSaved && file.savedMessageId == null)) &&
                 Formatters.classifyMime(file.mimeType, file.name) in setOf(
                     com.example.ui.utils.FileCategory.IMAGE,
                     com.example.ui.utils.FileCategory.VIDEO
@@ -2322,19 +2662,28 @@ class TelefyRepository(
             val maxTgUploadBytes = TelegramBotClient.maxChunkBytes(customBaseUrl)
             var thumbTgId = file.thumbnailTelegramFileId
             var thumbLocalPath = file.thumbnailLocalPath
-            var firstTgId: String? = null
-            var firstMsgId: Long? = null
+            var firstTgId: String? = file.telegramFileId
+            var firstMsgId: Long? = file.telegramMessageId
+            var firstSavedMsgId: Long? = file.savedMessageId
+            var firstSavedRemoteId: String? = file.savedRemoteFileId
+            var firstSavedTdId: Int? = file.savedTdFileId
             var allOk = chunks.isNotEmpty()
             var lastError: String? = null
             var uploadedBytes = 0L
             val updatedChunks = mutableListOf<ChunkEntity>()
 
             for ((cIdx, chunk) in chunks.withIndex()) {
-                // Resume cleanly: skip chunks that already succeeded in an earlier attempt
-                if (!chunk.telegramFileId.isNullOrBlank()) {
+                val needBot = wantBot && chunk.telegramFileId.isNullOrBlank()
+                val needSaved = wantSaved && chunk.savedMessageId == null
+                if (!needBot && !needSaved) {
                     if (firstTgId == null) {
                         firstTgId = chunk.telegramFileId
                         firstMsgId = chunk.telegramMessageId
+                    }
+                    if (firstSavedMsgId == null) {
+                        firstSavedMsgId = chunk.savedMessageId
+                        firstSavedRemoteId = chunk.savedRemoteFileId
+                        firstSavedTdId = chunk.savedTdFileId
                     }
                     updatedChunks += chunk.copy(uploadStatus = "COMPLETED", lastError = null)
                     uploadedBytes += chunk.sizeBytes
@@ -2369,7 +2718,7 @@ class TelefyRepository(
                 dao.updateChunkUploadState(chunk.id, "UPLOADING", chunk.retryCount, null, chunk.telegramFileId, chunk.telegramMessageId)
 
                 // Enforce 19 MB max chunk size on standard Telegram Bot API (larger only with custom endpoint)
-                if (localFile.length() > maxTgUploadBytes) {
+                if (needBot && localFile.length() > maxTgUploadBytes) {
                     val splitSize = minOf(19L * 1024L * 1024L, maxTgUploadBytes)
                     var partIdx = 0
                     var splitOk = true
@@ -2434,11 +2783,39 @@ class TelefyRepository(
                         }
                     }
                     tempDir.deleteRecursively()
+                    var savedMsgIdSplit = chunk.savedMessageId
+                    var savedRemoteIdSplit = chunk.savedRemoteFileId
+                    var savedTdIdSplit = chunk.savedTdFileId
+                    if (needSaved) {
+                        val savedRes = accountClient.uploadFileToSavedMessages(
+                            file = localFile,
+                            fileName = file.name,
+                            mimeType = file.mimeType,
+                            caption = "Telefy Backup • ${file.name}",
+                            isEncrypted = file.isEncrypted
+                        )
+                        if (savedRes.ok && savedRes.messageId != null) {
+                            savedMsgIdSplit = savedRes.messageId
+                            savedRemoteIdSplit = savedRes.remoteFileId
+                            savedTdIdSplit = savedRes.tdFileId
+                            if (firstSavedMsgId == null) {
+                                firstSavedMsgId = savedRes.messageId
+                                firstSavedRemoteId = savedRes.remoteFileId
+                                firstSavedTdId = savedRes.tdFileId
+                            }
+                        } else {
+                            splitOk = false
+                            lastError = savedRes.error ?: "Saved Messages upload failed"
+                        }
+                    }
                     if (!splitOk) allOk = false
-                    val statusStr = if (splitOk && firstTgId != null) "COMPLETED" else "FAILED"
+                    val statusStr = if (splitOk && (firstTgId != null || savedMsgIdSplit != null)) "COMPLETED" else "FAILED"
                     val updated = chunk.copy(
                         telegramFileId = firstTgId ?: chunk.telegramFileId,
                         telegramMessageId = firstMsgId ?: chunk.telegramMessageId,
+                        savedMessageId = savedMsgIdSplit,
+                        savedRemoteFileId = savedRemoteIdSplit,
+                        savedTdFileId = savedTdIdSplit,
                         uploadStatus = statusStr,
                         retryCount = retriesUsed,
                         lastError = if (splitOk) null else lastError
@@ -2451,40 +2828,85 @@ class TelefyRepository(
 
                 var retriesUsed = chunk.retryCount
                 val uploadName = if (chunks.size > 1) "${file.name}.part%03d".format(chunk.chunkIndex) else file.name
-                val res = sendDocumentWithRetry(
-                    botToken = settings.telegramBotToken,
-                    chatId = settings.telegramChatId,
-                    file = localFile,
-                    uploadFileName = uploadName,
-                    caption = "Telefy Photos Backup • ${file.name}",
-                    baseUrl = customBaseUrl,
-                    onAttemptFailed = { attempt, err, waitSec ->
-                        retriesUsed = attempt
-                        val errMsg = if (waitSec > 0) "$err (retry in ${waitSec}s)" else err
-                        dao.updateChunkUploadState(chunk.id, "UPLOADING", retriesUsed, errMsg, null, null)
-                        updateTask(taskId) {
-                            it.copy(detailMessage = "Chunk ${cIdx + 1} retry #$attempt (${waitSec}s wait)...")
+                val res = if (needBot) {
+                    sendDocumentWithRetry(
+                        botToken = settings.telegramBotToken,
+                        chatId = settings.telegramChatId,
+                        file = localFile,
+                        uploadFileName = uploadName,
+                        caption = "Telefy Photos Backup • ${file.name}",
+                        baseUrl = customBaseUrl,
+                        onAttemptFailed = { attempt, err, waitSec ->
+                            retriesUsed = attempt
+                            val errMsg = if (waitSec > 0) "$err (retry in ${waitSec}s)" else err
+                            dao.updateChunkUploadState(chunk.id, "UPLOADING", retriesUsed, errMsg, null, null)
+                            updateTask(taskId) {
+                                it.copy(detailMessage = "Chunk ${cIdx + 1} retry #$attempt (${waitSec}s wait)...")
+                            }
+                        }
+                    )
+                } else {
+                    com.example.data.telegram.TelegramUploadResult(ok = false)
+                }
+
+                var savedMsgId = chunk.savedMessageId
+                var savedRemoteId = chunk.savedRemoteFileId
+                var savedTdId = chunk.savedTdFileId
+                var chunkSavedOk = !wantSaved || savedMsgId != null
+                if (wantSaved && savedMsgId == null) {
+                    val savedRes = accountClient.uploadFileToSavedMessages(
+                        file = localFile,
+                        fileName = uploadName,
+                        mimeType = file.mimeType,
+                        caption = "Telefy Backup • ${file.name}",
+                        isEncrypted = file.isEncrypted
+                    )
+                    if (savedRes.ok && savedRes.messageId != null) {
+                        savedMsgId = savedRes.messageId
+                        savedRemoteId = savedRes.remoteFileId
+                        savedTdId = savedRes.tdFileId
+                        chunkSavedOk = true
+                        recordUploadDataIfMetered(localFile.length())
+                        if (firstSavedMsgId == null) {
+                            firstSavedMsgId = savedRes.messageId
+                            firstSavedRemoteId = savedRes.remoteFileId
+                            firstSavedTdId = savedRes.tdFileId
+                        }
+                    } else {
+                        allOk = false
+                        chunkSavedOk = false
+                        lastError = savedRes.error ?: "Saved Messages upload failed"
+                    }
+                }
+
+                val chunkBotOk = !wantBot || (res.ok && !res.fileId.isNullOrBlank())
+                val updatedChunk = if (chunkBotOk && chunkSavedOk) {
+                    if (wantBot && res.ok && !res.fileId.isNullOrBlank()) {
+                        recordUploadDataIfMetered(localFile.length())
+                        if (firstTgId == null) {
+                            firstTgId = res.fileId
+                            firstMsgId = res.messageId
                         }
                     }
-                )
-
-                val updatedChunk = if (res.ok && !res.fileId.isNullOrBlank()) {
-                    recordUploadDataIfMetered(localFile.length())
-                    if (firstTgId == null) {
-                        firstTgId = res.fileId
-                        firstMsgId = res.messageId
-                    }
                     chunk.copy(
-                        telegramFileId = res.fileId,
-                        telegramMessageId = res.messageId,
+                        telegramFileId = if (res.ok) res.fileId ?: chunk.telegramFileId else chunk.telegramFileId,
+                        telegramMessageId = if (res.ok) res.messageId ?: chunk.telegramMessageId else chunk.telegramMessageId,
+                        savedMessageId = savedMsgId,
+                        savedRemoteFileId = savedRemoteId,
+                        savedTdFileId = savedTdId,
                         uploadStatus = "COMPLETED",
                         retryCount = retriesUsed,
                         lastError = null
                     )
                 } else {
                     allOk = false
-                    lastError = res.error ?: "Telegram upload rejected"
+                    lastError = lastError ?: res.error ?: "Telegram upload rejected"
                     chunk.copy(
+                        telegramFileId = if (res.ok) res.fileId ?: chunk.telegramFileId else chunk.telegramFileId,
+                        telegramMessageId = if (res.ok) res.messageId ?: chunk.telegramMessageId else chunk.telegramMessageId,
+                        savedMessageId = savedMsgId,
+                        savedRemoteFileId = savedRemoteId,
+                        savedTdFileId = savedTdId,
                         uploadStatus = "FAILED",
                         retryCount = retriesUsed,
                         lastError = lastError
@@ -2503,7 +2925,7 @@ class TelefyRepository(
             }
 
             // Upload thumbnail separately for images so future restores show previews immediately
-            if (thumbTgId.isNullOrBlank() && !thumbLocalPath.isNullOrBlank()) {
+            if (wantBot && thumbTgId.isNullOrBlank() && !thumbLocalPath.isNullOrBlank()) {
                 val thumbFile = File(thumbLocalPath!!)
                 if (thumbFile.exists() && thumbFile.length() > 0L) {
                     val tRes = sendDocumentWithRetry(
@@ -2523,27 +2945,36 @@ class TelefyRepository(
             }
 
             if (updatedChunks.isNotEmpty()) dao.upsertChunks(updatedChunks)
-            if (firstTgId != null) {
+            val anyUploaded = firstTgId != null || firstSavedMsgId != null
+            if (anyUploaded) {
+                val mode = when {
+                    firstTgId != null && firstSavedMsgId != null -> "TELEGRAM_BOTH"
+                    firstSavedMsgId != null -> "TELEGRAM_SAVED_MESSAGES"
+                    else -> "TELEGRAM_SYNCED"
+                }
                 dao.upsertFile(
                     file.copy(
                         telegramFileId = firstTgId,
                         telegramMessageId = firstMsgId,
+                        savedMessageId = firstSavedMsgId,
+                        savedRemoteFileId = firstSavedRemoteId,
+                        savedTdFileId = firstSavedTdId,
                         thumbnailLocalPath = thumbLocalPath,
                         thumbnailTelegramFileId = thumbTgId,
                         isVerified = allOk,
-                        storageMode = "TELEGRAM_SYNCED",
+                        storageMode = mode,
                         updatedAt = System.currentTimeMillis()
                     )
                 )
             }
 
-            if (allOk && firstTgId != null) {
+            if (allOk && anyUploaded) {
                 succeeded++
                 updateTask(taskId) {
                     it.copy(
                         status = TransferStatus.COMPLETED,
                         processedBytes = totalBytes,
-                        detailMessage = "Backed up to Telegram"
+                        detailMessage = "Backed up to ${settings.activeCloudSummary}"
                     )
                 }
             } else {

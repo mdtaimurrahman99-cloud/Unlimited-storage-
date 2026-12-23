@@ -36,6 +36,15 @@ data class UserSettings(
     val telegramBotToken: String = "",
     val telegramChatId: String = "",
     val customBotApiUrl: String = "",
+    val telegramApiId: String = "",
+    val telegramApiHash: String = "",
+    val telegramAccountPhone: String = "",
+    val telegramAccountUserId: Long = 0L,
+    val telegramAccountDisplayName: String = "",
+    val telegramAccountUsername: String = "",
+    val telegramAccountConnected: Boolean = false,
+    val cloudBackendMode: String = MODE_BOT_API,
+    val lastSavedMsgSyncAt: Long = 0L,
     val compressPhotosOnUpload: Boolean = false,
     val autoBackupEnabled: Boolean = false,
     val autoSyncTelegramOnOpen: Boolean = true,
@@ -64,8 +73,42 @@ data class UserSettings(
     val isSeeded: Boolean = false,
     val samplePhotosSeededV2: Boolean = false
 ) {
-    val isTelegramConfigured: Boolean
+    companion object {
+        const val MODE_BOT_API = "BOT_API"
+        const val MODE_ACCOUNT_SAVED = "ACCOUNT_SAVED"
+        const val MODE_BOTH = "BOTH"
+    }
+
+    val isBotApiConfigured: Boolean
         get() = telegramBotToken.isNotBlank() && telegramChatId.isNotBlank()
+
+    val isAccountConfigured: Boolean
+        get() = telegramAccountConnected && telegramAccountUserId != 0L
+
+    val isTelegramConfigured: Boolean
+        get() = isBotApiConfigured || isAccountConfigured
+
+    val usesBotApiUpload: Boolean
+        get() = isBotApiConfigured && (
+            cloudBackendMode == MODE_BOT_API ||
+                cloudBackendMode == MODE_BOTH ||
+                !isAccountConfigured
+            )
+
+    val usesSavedMessagesUpload: Boolean
+        get() = isAccountConfigured && (
+            cloudBackendMode == MODE_ACCOUNT_SAVED ||
+                cloudBackendMode == MODE_BOTH ||
+                !isBotApiConfigured
+            )
+
+    val activeCloudSummary: String
+        get() = when {
+            usesBotApiUpload && usesSavedMessagesUpload -> "Bot API + Saved Messages"
+            usesSavedMessagesUpload -> "Saved Messages"
+            usesBotApiUpload -> "Bot API + Channel"
+            else -> "Not connected"
+        }
 
     val isVaultConfigured: Boolean
         get() = !vaultPinHash.isNullOrBlank() && !vaultPinSalt.isNullOrBlank()
@@ -89,6 +132,15 @@ class AppPreferences(private val context: Context) {
         val TELEGRAM_TOKEN = stringPreferencesKey("telegram_bot_token")
         val TELEGRAM_CHAT_ID = stringPreferencesKey("telegram_chat_id")
         val CUSTOM_BOT_API_URL = stringPreferencesKey("custom_bot_api_url")
+        val TELEGRAM_API_ID = stringPreferencesKey("telegram_api_id")
+        val TELEGRAM_API_HASH = stringPreferencesKey("telegram_api_hash")
+        val TELEGRAM_ACCOUNT_PHONE = stringPreferencesKey("telegram_account_phone")
+        val TELEGRAM_ACCOUNT_USER_ID = longPreferencesKey("telegram_account_user_id")
+        val TELEGRAM_ACCOUNT_DISPLAY_NAME = stringPreferencesKey("telegram_account_display_name")
+        val TELEGRAM_ACCOUNT_USERNAME = stringPreferencesKey("telegram_account_username")
+        val TELEGRAM_ACCOUNT_CONNECTED = booleanPreferencesKey("telegram_account_connected")
+        val CLOUD_BACKEND_MODE = stringPreferencesKey("cloud_backend_mode")
+        val LAST_SAVED_MSG_SYNC_AT = longPreferencesKey("last_saved_msg_sync_at")
         val COMPRESS_PHOTOS = booleanPreferencesKey("compress_photos")
         val AUTO_BACKUP = booleanPreferencesKey("auto_backup_enabled")
         val AUTO_SYNC_TG = booleanPreferencesKey("auto_sync_tg_on_open")
@@ -141,6 +193,15 @@ class AppPreferences(private val context: Context) {
             telegramBotToken = KeystoreSecretStore.decrypt(prefs[Keys.TELEGRAM_TOKEN]),
             telegramChatId = KeystoreSecretStore.decrypt(prefs[Keys.TELEGRAM_CHAT_ID]),
             customBotApiUrl = KeystoreSecretStore.decrypt(prefs[Keys.CUSTOM_BOT_API_URL]),
+            telegramApiId = KeystoreSecretStore.decrypt(prefs[Keys.TELEGRAM_API_ID]),
+            telegramApiHash = KeystoreSecretStore.decrypt(prefs[Keys.TELEGRAM_API_HASH]),
+            telegramAccountPhone = KeystoreSecretStore.decrypt(prefs[Keys.TELEGRAM_ACCOUNT_PHONE]),
+            telegramAccountUserId = prefs[Keys.TELEGRAM_ACCOUNT_USER_ID] ?: 0L,
+            telegramAccountDisplayName = prefs[Keys.TELEGRAM_ACCOUNT_DISPLAY_NAME] ?: "",
+            telegramAccountUsername = prefs[Keys.TELEGRAM_ACCOUNT_USERNAME] ?: "",
+            telegramAccountConnected = prefs[Keys.TELEGRAM_ACCOUNT_CONNECTED] ?: false,
+            cloudBackendMode = prefs[Keys.CLOUD_BACKEND_MODE] ?: UserSettings.MODE_BOT_API,
+            lastSavedMsgSyncAt = prefs[Keys.LAST_SAVED_MSG_SYNC_AT] ?: 0L,
             compressPhotosOnUpload = prefs[Keys.COMPRESS_PHOTOS] ?: false,
             autoBackupEnabled = prefs[Keys.AUTO_BACKUP] ?: false,
             autoSyncTelegramOnOpen = prefs[Keys.AUTO_SYNC_TG] ?: true,
@@ -180,6 +241,9 @@ class AppPreferences(private val context: Context) {
             Keys.TELEGRAM_TOKEN,
             Keys.TELEGRAM_CHAT_ID,
             Keys.CUSTOM_BOT_API_URL,
+            Keys.TELEGRAM_API_ID,
+            Keys.TELEGRAM_API_HASH,
+            Keys.TELEGRAM_ACCOUNT_PHONE,
             Keys.VAULT_PIN_HASH,
             Keys.VAULT_PIN_SALT
         )
@@ -279,6 +343,56 @@ class AppPreferences(private val context: Context) {
             if (clean.isEmpty()) it.remove(Keys.CUSTOM_BOT_API_URL)
             else it[Keys.CUSTOM_BOT_API_URL] = KeystoreSecretStore.encrypt(clean)
         }
+    }
+
+    suspend fun setTelegramApiCredentials(apiId: String, apiHash: String) {
+        context.dataStore.edit {
+            val cleanId = apiId.trim()
+            val cleanHash = apiHash.trim()
+            if (cleanId.isEmpty()) it.remove(Keys.TELEGRAM_API_ID)
+            else it[Keys.TELEGRAM_API_ID] = KeystoreSecretStore.encrypt(cleanId)
+            if (cleanHash.isEmpty()) it.remove(Keys.TELEGRAM_API_HASH)
+            else it[Keys.TELEGRAM_API_HASH] = KeystoreSecretStore.encrypt(cleanHash)
+        }
+    }
+
+    suspend fun setTelegramAccountSession(
+        userId: Long,
+        displayName: String,
+        username: String,
+        phone: String,
+        connected: Boolean
+    ) {
+        context.dataStore.edit {
+            it[Keys.TELEGRAM_ACCOUNT_USER_ID] = userId
+            it[Keys.TELEGRAM_ACCOUNT_DISPLAY_NAME] = displayName.trim()
+            it[Keys.TELEGRAM_ACCOUNT_USERNAME] = username.trim()
+            if (phone.isBlank()) it.remove(Keys.TELEGRAM_ACCOUNT_PHONE)
+            else it[Keys.TELEGRAM_ACCOUNT_PHONE] = KeystoreSecretStore.encrypt(phone.trim())
+            it[Keys.TELEGRAM_ACCOUNT_CONNECTED] = connected
+        }
+    }
+
+    suspend fun clearTelegramAccountSession() {
+        context.dataStore.edit {
+            it.remove(Keys.TELEGRAM_ACCOUNT_USER_ID)
+            it.remove(Keys.TELEGRAM_ACCOUNT_DISPLAY_NAME)
+            it.remove(Keys.TELEGRAM_ACCOUNT_USERNAME)
+            it.remove(Keys.TELEGRAM_ACCOUNT_PHONE)
+            it[Keys.TELEGRAM_ACCOUNT_CONNECTED] = false
+        }
+    }
+
+    suspend fun setCloudBackendMode(mode: String) {
+        val valid = when (mode) {
+            UserSettings.MODE_BOT_API, UserSettings.MODE_ACCOUNT_SAVED, UserSettings.MODE_BOTH -> mode
+            else -> UserSettings.MODE_BOT_API
+        }
+        context.dataStore.edit { it[Keys.CLOUD_BACKEND_MODE] = valid }
+    }
+
+    suspend fun setLastSavedMsgSyncAt(timestampMs: Long) {
+        context.dataStore.edit { it[Keys.LAST_SAVED_MSG_SYNC_AT] = timestampMs }
     }
 
     suspend fun setWifiOnlyUpload(enabled: Boolean) {

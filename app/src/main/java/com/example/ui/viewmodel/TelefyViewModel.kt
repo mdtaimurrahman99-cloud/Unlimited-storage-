@@ -15,6 +15,7 @@ import com.example.data.repository.TransferTask
 import android.util.Base64
 import com.example.data.backup.ZipArchiveManager
 import com.example.data.crypto.KeystoreSecretStore
+import com.example.data.telegram.TelegramAccountAuthState
 import com.example.data.telegram.TelegramConnectionResult
 import com.example.data.worker.TelefyWorkScheduler
 import com.example.ui.utils.FileCategory
@@ -174,6 +175,7 @@ data class TelefyUiState(
     val folderScanFraction: Float = 0f,
     val isTestingTelegram: Boolean = false,
     val telegramTestResult: TelegramConnectionResult? = null,
+    val accountAuthState: TelegramAccountAuthState = TelegramAccountAuthState.Idle,
     val showTransferSheet: Boolean = false,
     val showActivitySheet: Boolean = false,
     val showStorageSheet: Boolean = false,
@@ -242,9 +244,17 @@ class TelefyViewModel(
 
     init {
         viewModelScope.launch {
+            repository.accountAuthState.collect { auth ->
+                if (auth is TelegramAccountAuthState.Ready) {
+                    repository.persistTelegramAccountReady(auth)
+                }
+            }
+        }
+        viewModelScope.launch {
             repository.ensureSeededWorkspace()
             val settings = repository.settingsFlow.first()
             TelefyWorkScheduler.schedulePeriodicJobs(appContext, settings)
+            repository.restoreTelegramAccountIfSaved()
             refreshFreeSpaceSummary()
             refreshPreviewCacheBytes()
             runAutomaticSyncCycle(silent = true)
@@ -262,8 +272,11 @@ class TelefyViewModel(
         if (settings.watchedFolderUris.isNotEmpty() && settings.autoUploadWatchedFolders) {
             scanWatchedFolders(silent = silent)
         }
-        if (settings.isTelegramConfigured && settings.autoSyncTelegramOnOpen) {
+        if (settings.isBotApiConfigured && settings.autoSyncTelegramOnOpen) {
             syncFromTelegramChannel(silent = silent)
+        }
+        if (settings.isAccountConfigured && settings.autoSyncTelegramOnOpen && repository.accountClient.isReady) {
+            syncFromSavedMessages(silent = silent)
         }
         if (settings.isTelegramConfigured && settings.autoBackupEnabled) {
             val hasPending = uiState.value.pendingBackupCount > 0
@@ -303,9 +316,10 @@ class TelefyViewModel(
         _subScreen,
         _isAppUnlocked,
         _previewCacheBytes,
-        _searchPresetChip
-    ) { sub, appUnlocked, cacheBytes, presetChip ->
-        ExtraPrefsState(sub, appUnlocked, cacheBytes, presetChip)
+        _searchPresetChip,
+        repository.accountAuthState
+    ) { sub, appUnlocked, cacheBytes, presetChip, accountAuth ->
+        ExtraPrefsState(sub, appUnlocked, cacheBytes, presetChip, accountAuth)
     }
 
     private val extraUiFlow = combine(
@@ -323,7 +337,8 @@ class TelefyViewModel(
             subScreen = extraPrefs.subScreen,
             isAppUnlocked = extraPrefs.isAppUnlocked,
             previewCacheBytes = extraPrefs.previewCacheBytes,
-            searchPresetChip = extraPrefs.searchPresetChip
+            searchPresetChip = extraPrefs.searchPresetChip,
+            accountAuthState = extraPrefs.accountAuthState
         )
     }
 
@@ -507,8 +522,12 @@ class TelefyViewModel(
         val trashedFoldersList = rawDriveFolders.filter { it.isTrashed }
             .sortedByDescending { it.updatedAt }
 
-        val pendingBackup = galleryItems.count { it.entity.telegramFileId.isNullOrBlank() }
-        val backedUpMedia = galleryItems.count { !it.entity.telegramFileId.isNullOrBlank() }
+        val pendingBackup = galleryItems.count {
+            it.entity.telegramFileId.isNullOrBlank() && it.entity.savedMessageId == null
+        }
+        val backedUpMedia = galleryItems.count {
+            !it.entity.telegramFileId.isNullOrBlank() || it.entity.savedMessageId != null
+        }
 
         TelefyUiState(
             currentTab = nav.currentTab,
@@ -575,6 +594,7 @@ class TelefyViewModel(
             folderScanFraction = overlay.folderScan.fraction,
             isTestingTelegram = overlay.testingTg,
             telegramTestResult = overlay.tgResult,
+            accountAuthState = overlay.extra.accountAuthState,
             showTransferSheet = overlay.showTransfers,
             showActivitySheet = overlay.showActivity,
             showStorageSheet = overlay.extra.showStorage,
@@ -607,7 +627,9 @@ class TelefyViewModel(
         val photos = galleryItems.filter { it.category == FileCategory.IMAGE && !it.entity.isSplit }
         val videos = galleryItems.filter { it.category == FileCategory.VIDEO }
         val favorites = galleryItems.filter { it.entity.isStarred && !it.entity.isSplit }
-        val synced = galleryItems.filter { it.entity.telegramFileId != null && !it.entity.isSplit }
+        val synced = galleryItems.filter {
+            (it.entity.telegramFileId != null || it.entity.savedMessageId != null) && !it.entity.isSplit
+        }
 
         if (photos.isNotEmpty()) {
             list += MemoryHighlight(
@@ -1762,14 +1784,117 @@ class TelefyViewModel(
         }
     }
 
+    fun startTelegramAccountLogin(apiIdText: String, apiHash: String) {
+        val apiId = apiIdText.trim().toIntOrNull() ?: 0
+        if (apiId <= 0 || apiHash.trim().length < 8) {
+            showMessage("Enter valid API ID (number) and API Hash from my.telegram.org")
+            return
+        }
+        viewModelScope.launch {
+            val res = repository.startTelegramAccountLogin(apiId, apiHash.trim())
+            res.onFailure { showMessage(it.localizedMessage ?: "Failed to start Telegram login") }
+        }
+    }
+
+    fun submitTelegramPhone(phone: String) {
+        viewModelScope.launch {
+            val res = repository.submitTelegramPhone(phone)
+            res.onFailure { showMessage(it.localizedMessage ?: "Could not send code") }
+        }
+    }
+
+    fun submitTelegramCode(code: String) {
+        viewModelScope.launch {
+            val res = repository.submitTelegramCode(code)
+            res.onFailure { showMessage(it.localizedMessage ?: "Invalid verification code") }
+        }
+    }
+
+    fun submitTelegramPassword(password: String) {
+        viewModelScope.launch {
+            val res = repository.submitTelegramPassword(password)
+            res.onFailure { showMessage(it.localizedMessage ?: "Incorrect 2FA password") }
+        }
+    }
+
+    fun resendTelegramCode() {
+        viewModelScope.launch {
+            val res = repository.resendTelegramCode()
+            res.onSuccess { showMessage("Verification code resent") }
+            res.onFailure { showMessage(it.localizedMessage ?: "Could not resend code") }
+        }
+    }
+
+    fun logoutTelegramAccount() {
+        viewModelScope.launch {
+            repository.logoutTelegramAccount()
+            showMessage("Signed out of Telegram account")
+        }
+    }
+
+    fun setCloudBackendMode(mode: String) {
+        viewModelScope.launch {
+            repository.setCloudBackendMode(mode)
+            val label = when (mode) {
+                UserSettings.MODE_ACCOUNT_SAVED -> "Saved Messages"
+                UserSettings.MODE_BOTH -> "Both (Bot API + Saved Messages)"
+                else -> "Bot API + Channel"
+            }
+            showMessage("Upload target set to $label")
+        }
+    }
+
+    fun syncFromSavedMessages(silent: Boolean = false) {
+        if (_syncFromTelegramState.value.isRunning) return
+        viewModelScope.launch {
+            val settings = repository.settingsFlow.first()
+            if (!settings.isAccountConfigured && !repository.accountClient.isReady) {
+                if (!silent) {
+                    showMessage("Log into your Telegram account first to sync Saved Messages.")
+                    openSubScreen(SubScreen.CONNECT_TELEGRAM)
+                }
+                return@launch
+            }
+            _syncFromTelegramState.value = BackupAllProgress(
+                isRunning = true,
+                text = "Reading Saved Messages...",
+                fraction = 0f
+            )
+            val res = repository.syncMediaFromSavedMessages { done, total, currentName ->
+                val frac = if (total > 0) done.toFloat() / total.toFloat() else 1f
+                _syncFromTelegramState.value = BackupAllProgress(
+                    isRunning = done < total,
+                    text = if (currentName.isNotBlank()) "Syncing ${done + 1}/$total • $currentName" else "Finishing sync...",
+                    fraction = frac.coerceIn(0f, 1f)
+                )
+            }
+            _syncFromTelegramState.value = BackupAllProgress()
+            res.onSuccess { summary ->
+                if (!silent || summary.importedCount > 0) {
+                    val msg = when {
+                        summary.importedCount > 0 -> "Synced ${summary.importedCount} file(s) from Saved Messages!"
+                        summary.totalFoundCount == 0 -> "No files found in Saved Messages yet."
+                        else -> "All Saved Messages files are already in your app."
+                    }
+                    showMessage(msg)
+                }
+            }
+            res.onFailure {
+                if (!silent) {
+                    showMessage(it.localizedMessage ?: "Saved Messages sync failed")
+                }
+            }
+        }
+    }
+
     fun syncFromTelegramChannel(silent: Boolean = false) {
         if (_syncFromTelegramState.value.isRunning) return
         viewModelScope.launch {
             val settings = repository.settingsFlow.first()
-            if (!settings.isTelegramConfigured) {
+            if (!settings.isBotApiConfigured) {
                 if (!silent) {
-                    showMessage("Connect Telegram Bot Token & Channel ID in Backup tab first.")
-                    selectTab(MainTab.SETTINGS)
+                    showMessage("Connect Telegram Bot Token & Channel ID in Cloud tab first.")
+                    openSubScreen(SubScreen.CONNECT_TELEGRAM)
                 }
                 return@launch
             }
@@ -2007,7 +2132,8 @@ class TelefyViewModel(
         val subScreen: SubScreen,
         val isAppUnlocked: Boolean,
         val previewCacheBytes: Long,
-        val searchPresetChip: String?
+        val searchPresetChip: String?,
+        val accountAuthState: TelegramAccountAuthState
     )
 
     private data class ExtraUiBundle(
@@ -2018,7 +2144,8 @@ class TelefyViewModel(
         val subScreen: SubScreen = SubScreen.NONE,
         val isAppUnlocked: Boolean = false,
         val previewCacheBytes: Long = 0L,
-        val searchPresetChip: String? = null
+        val searchPresetChip: String? = null,
+        val accountAuthState: TelegramAccountAuthState = TelegramAccountAuthState.Idle
     )
 
     private data class SessionBundle(

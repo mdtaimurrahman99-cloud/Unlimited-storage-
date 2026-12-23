@@ -45,6 +45,7 @@ biometric = "1.1.0"
 fragmentKtx = "1.8.6"
 media3 = "1.5.1"
 mlkitFaceDetection = "16.1.7"
+tdlibAndroid = "0.1.6"
 
 
 [libraries]
@@ -107,6 +108,7 @@ androidx-media3-exoplayer = { group = "androidx.media3", name = "media3-exoplaye
 androidx-media3-session = { group = "androidx.media3", name = "media3-session", version.ref = "media3" }
 androidx-media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "media3" }
 mlkit-face-detection = { group = "com.google.mlkit", name = "face-detection", version.ref = "mlkitFaceDetection" }
+tdlib-android-core = { group = "io.github.tdlib-android", name = "core", version.ref = "tdlibAndroid" }
 
 
 [plugins]
