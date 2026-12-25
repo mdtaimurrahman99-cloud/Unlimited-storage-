@@ -253,9 +253,25 @@ class TelefyViewModel(
         }
     }
 
+    private var suppressNextStopVaultLock = false
+
     fun onAppResumed() {
         viewModelScope.launch {
             runAutomaticSyncCycle(silent = true)
+        }
+    }
+
+    fun suppressNextBackgroundVaultLock() {
+        suppressNextStopVaultLock = true
+    }
+
+    fun onAppStopped() {
+        if (suppressNextStopVaultLock) {
+            suppressNextStopVaultLock = false
+            return
+        }
+        if (_vaultKey.value != null) {
+            lockVaultNow()
         }
     }
 
@@ -695,6 +711,10 @@ class TelefyViewModel(
 
     // Navigation & Filtering
     fun selectTab(tab: MainTab) {
+        val prevTab = _navState.value.currentTab
+        if (prevTab == MainTab.VAULT && tab != MainTab.VAULT && _vaultKey.value != null) {
+            lockVaultNow()
+        }
         _navState.update {
             it.copy(
                 currentTab = tab,
@@ -703,12 +723,12 @@ class TelefyViewModel(
                 selectedGalleryIds = emptySet()
             )
         }
-        if (tab == MainTab.VAULT && _vaultKey.value != null) {
-            touchVaultSession()
-        }
     }
 
     fun openCollectionFilter(filter: DriveFilter) {
+        if (_navState.value.currentTab == MainTab.VAULT && _vaultKey.value != null) {
+            lockVaultNow()
+        }
         _navState.update {
             it.copy(
                 currentTab = MainTab.DRIVE,
@@ -722,6 +742,9 @@ class TelefyViewModel(
     }
 
     fun openFolder(folderId: String?) {
+        if (_navState.value.currentTab == MainTab.VAULT && _vaultKey.value != null) {
+            lockVaultNow()
+        }
         _navState.update {
             it.copy(
                 currentTab = MainTab.DRIVE,
@@ -760,6 +783,9 @@ class TelefyViewModel(
     }
 
     fun openSubScreen(screen: SubScreen) {
+        if (screen != SubScreen.NONE && _navState.value.currentTab == MainTab.VAULT && _vaultKey.value != null) {
+            lockVaultNow()
+        }
         _subScreen.value = screen
         if (screen == SubScreen.SETTINGS) {
             refreshPreviewCacheBytes()
@@ -1373,29 +1399,13 @@ class TelefyViewModel(
     }
 
     fun touchVaultSession() {
-        if (_vaultKey.value != null) startAutoLockTimer()
+        // Timer-free mode: Private Vault stays open while actively viewed and auto-locks immediately when closed.
+        _vaultCountdown.value = 0
     }
 
     private fun startAutoLockTimer() {
         autoLockJob?.cancel()
-        val timeout = uiState.value.settings.vaultAutoLockSeconds
-        if (timeout <= 0) {
-            _vaultCountdown.value = 0
-            return
-        }
-        autoLockJob = viewModelScope.launch {
-            var remaining = timeout
-            _vaultCountdown.value = remaining
-            while (remaining > 0 && _vaultKey.value != null) {
-                delay(1000L)
-                remaining--
-                _vaultCountdown.value = remaining
-            }
-            if (_vaultKey.value != null && remaining == 0) {
-                lockVaultNow()
-                showMessage("Locked Folder auto-locked")
-            }
-        }
+        _vaultCountdown.value = 0
     }
 
     fun moveFileToVault(file: DisplayFile) {

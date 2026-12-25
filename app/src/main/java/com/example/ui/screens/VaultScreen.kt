@@ -312,18 +312,14 @@ fun VaultScreen(
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
-                                imageVector = Icons.Outlined.Timer,
+                                imageVector = Icons.Outlined.Lock,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(13.dp)
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = if (state.settings.vaultAutoLockSeconds > 0) {
-                                    "Auto-lock in ${state.vaultRemainingSeconds}s · AES-256-GCM"
-                                } else {
-                                    "Manual lock · AES-256-GCM"
-                                },
+                                text = "Auto-locks when closed · AES-256-GCM",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

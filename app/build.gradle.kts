@@ -127,7 +127,8 @@ dependencies {
   implementation(libs.androidx.media3.session)
   implementation(libs.androidx.media3.ui)
   implementation(libs.mlkit.face.detection)
-  implementation(libs.tdlib.android.core)
+  // Unused after removing mobile-number login (saves ~86 MB of native libs in APK):
+  // implementation(libs.tdlib.android.core)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

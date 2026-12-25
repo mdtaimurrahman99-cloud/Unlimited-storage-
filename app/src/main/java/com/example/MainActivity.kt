@@ -242,6 +242,10 @@ fun TelefyRootApp(
         viewModel.onAppResumed()
     }
 
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        viewModel.onAppStopped()
+    }
+
     LaunchedEffect(state.snackbarMessage) {
         val msg = state.snackbarMessage
         if (!msg.isNullOrBlank()) {
@@ -445,8 +449,14 @@ fun TelefyRootApp(
                             MainTab.VAULT -> VaultScreen(
                                 state = state,
                                 viewModel = viewModel,
-                                onPickVaultFiles = { vaultUploadLauncher.launch(arrayOf("*/*")) },
-                                onExportVaultFile = launchExportFile,
+                                onPickVaultFiles = {
+                                    viewModel.suppressNextBackgroundVaultLock()
+                                    vaultUploadLauncher.launch(arrayOf("*/*"))
+                                },
+                                onExportVaultFile = { file ->
+                                    viewModel.suppressNextBackgroundVaultLock()
+                                    launchExportFile(file)
+                                },
                                 modifier = Modifier.statusBarsPadding()
                             )
                             MainTab.SETTINGS -> CloudHubScreen(

@@ -1069,26 +1069,18 @@ fun SettingsScreen(
                                 }
                             }
 
-                            // Locked Folder Auto-Lock Timer
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            // Locked Folder Auto-Lock Behavior
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Rounded.LockClock, null, tint = PhotosGreen, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Locked Folder Auto-Lock", style = MaterialTheme.typography.labelLarge)
+                                    Text("Private Vault Auto-Lock", style = MaterialTheme.typography.labelLarge)
                                 }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    listOf(30 to "30s", 60 to "1 min", 300 to "5 min", 0 to "Never").forEach { (sec, label) ->
-                                        FilterChip(
-                                            selected = state.settings.vaultAutoLockSeconds == sec,
-                                            onClick = { viewModel.setVaultAutoLockSeconds(sec) },
-                                            shape = CircleShape,
-                                            label = { Text(label) }
-                                        )
-                                    }
-                                }
+                                Text(
+                                    text = "Locks automatically the moment you close Private Vault or leave the app — no timer needed.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
 
                             // Encrypted Index Backup, Restore & Logs Export
