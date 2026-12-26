@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.os.Build
 import android.view.WindowManager
+import com.example.findFragmentActivity
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
@@ -125,7 +126,7 @@ fun VaultScreen(
 
     // Block screenshots, screen recording, and Recents thumbnails while viewing Private Vault
     DisposableEffect(context) {
-        val window = (context as? Activity)?.window
+        val window = context.findFragmentActivity()?.window
         window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         onDispose {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -139,7 +140,7 @@ fun VaultScreen(
     val canUseFingerprint = state.settings.isVaultConfigured && biometricMode != BiometricMode.UNAVAILABLE
 
     val launchBiometricPrompt: () -> Unit = {
-        val activity = context as? FragmentActivity
+        val activity = context.findFragmentActivity()
         if (activity == null) {
             viewModel.showMessage("Fingerprint unlock unavailable on this window.")
         } else if (!viewModel.hasBiometricVaultKey()) {

@@ -1117,13 +1117,19 @@ fun SettingsScreen(
                                 }
                                 Button(
                                     onClick = viewModel::sendBackupIndexToTelegram,
-                                    enabled = state.settings.isTelegramConfigured,
+                                    enabled = state.settings.isTelegramConfigured && !state.isBackingUpIndex,
                                     shape = CircleShape,
                                     modifier = Modifier.fillMaxWidth().testTag("backup_pin_index_button")
                                 ) {
-                                    Icon(Icons.AutoMirrored.Rounded.Send, null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(stringResource(R.string.backup_pin_index))
+                                    if (state.isBackingUpIndex) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Backing up & pinning…")
+                                    } else {
+                                        Icon(Icons.AutoMirrored.Rounded.Send, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(stringResource(R.string.backup_pin_index))
+                                    }
                                 }
                                 OutlinedButton(
                                     onClick = viewModel::restoreFromPinnedIndex,

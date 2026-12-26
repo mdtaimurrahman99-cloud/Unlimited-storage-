@@ -47,6 +47,12 @@ object KeystoreSecretStore {
      */
     fun getFilesMasterKey(): SecretKey = getOrCreateKey(ALIAS_FILES_KEY)
 
+    fun getFilesMasterKeyOrNull(): SecretKey? = try {
+        getOrCreateKey(ALIAS_FILES_KEY)
+    } catch (_: Exception) {
+        null
+    }
+
     fun isEncrypted(storedValue: String?): Boolean =
         !storedValue.isNullOrEmpty() && storedValue.startsWith(PREFIX)
 

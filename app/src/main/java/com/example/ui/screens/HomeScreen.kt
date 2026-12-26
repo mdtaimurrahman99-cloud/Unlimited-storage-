@@ -117,13 +117,16 @@ fun HomeScreen(
             else -> "Good evening"
         }
     }
-    val deviceStorage = remember { readDeviceStorageStats() }
+    var deviceStorage by remember { mutableStateOf(DeviceStorageStats(0L, 0L)) }
     var deviceCounts by remember { mutableStateOf(DeviceCategoryCounts()) }
     var countRefreshTick by remember { mutableStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         countRefreshTick++
     }
     LaunchedEffect(countRefreshTick) {
+        deviceStorage = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            readDeviceStorageStats()
+        }
         deviceCounts = DeviceMediaStoreLoader.loadCategoryCounts(context)
     }
     val libraryAudioCount = remember(state.allDriveFiles) {

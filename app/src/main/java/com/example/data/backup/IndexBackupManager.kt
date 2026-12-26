@@ -98,7 +98,7 @@ object IndexBackupManager {
         }
         root.put("chunks", chunkArr)
 
-        return root.toString(2)
+        return root.toString()
     }
 
     /**
@@ -111,7 +111,7 @@ object IndexBackupManager {
             put("iv", ivB64)
             put("payload", cipherB64)
             put("createdAt", System.currentTimeMillis())
-        }.toString(2)
+        }.toString()
     }
 
     /**
@@ -143,10 +143,13 @@ object IndexBackupManager {
 
         val folderArr = root.optJSONArray("folders") ?: JSONArray()
         for (i in 0 until folderArr.length()) {
-            val obj = folderArr.getJSONObject(i)
+            val obj = folderArr.optJSONObject(i) ?: continue
+            val id = obj.optString("id")
+            val name = obj.optString("name")
+            if (id.isBlank() || name.isBlank()) continue
             folders += FolderEntity(
-                id = obj.getString("id"),
-                name = obj.getString("name"),
+                id = id,
+                name = name,
                 parentId = obj.optStringOrNull("parentId"),
                 colorKey = obj.optString("colorKey", "cyan"),
                 isStarred = obj.optBoolean("isStarred", false),
@@ -160,10 +163,13 @@ object IndexBackupManager {
 
         val fileArr = root.optJSONArray("files") ?: JSONArray()
         for (i in 0 until fileArr.length()) {
-            val obj = fileArr.getJSONObject(i)
+            val obj = fileArr.optJSONObject(i) ?: continue
+            val id = obj.optString("id")
+            val name = obj.optString("name")
+            if (id.isBlank() || name.isBlank()) continue
             files += FileEntity(
-                id = obj.getString("id"),
-                name = obj.getString("name"),
+                id = id,
+                name = name,
                 mimeType = obj.optString("mimeType", "application/octet-stream"),
                 sizeBytes = obj.optLong("sizeBytes", 0L),
                 folderId = obj.optStringOrNull("folderId"),
@@ -193,11 +199,14 @@ object IndexBackupManager {
 
         val chunkArr = root.optJSONArray("chunks") ?: JSONArray()
         for (i in 0 until chunkArr.length()) {
-            val obj = chunkArr.getJSONObject(i)
+            val obj = chunkArr.optJSONObject(i) ?: continue
+            val id = obj.optString("id")
+            val fileId = obj.optString("fileId")
+            if (id.isBlank() || fileId.isBlank()) continue
             val tgId = obj.optStringOrNull("telegramFileId")
             chunks += ChunkEntity(
-                id = obj.getString("id"),
-                fileId = obj.getString("fileId"),
+                id = id,
+                fileId = fileId,
                 chunkIndex = obj.optInt("chunkIndex", 0),
                 sizeBytes = obj.optLong("sizeBytes", 0L),
                 localPath = obj.optStringOrNull("localPath"),

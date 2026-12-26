@@ -414,7 +414,7 @@ fun CloudHubScreen(
                             SettingsActionRow(
                                 icon = Icons.Outlined.Save,
                                 title = "Backup & pin index",
-                                subtitle = "Save encrypted JSON index to Bot channel",
+                                subtitle = if (state.isBackingUpIndex) "Uploading & pinning…" else "Save encrypted JSON index to Bot channel",
                                 onClick = { viewModel.sendBackupIndexToTelegram() }
                             )
                             SettingsDivider()

@@ -21,6 +21,7 @@ import com.example.data.worker.TelefyWorkScheduler
 import com.example.ui.utils.FileCategory
 import com.example.ui.utils.Formatters
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -29,7 +30,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -181,6 +185,7 @@ data class TelefyUiState(
     val showStorageSheet: Boolean = false,
     val showCollageDialog: Boolean = false,
     val isRestoringIndex: Boolean = false,
+    val isBackingUpIndex: Boolean = false,
     val freeSpaceSummary: TelefyRepository.FreeSpaceSummary = TelefyRepository.FreeSpaceSummary(0, 0L),
     val duplicatePrompt: DuplicatePromptState? = null,
     val thumbnailsBytes: Long = 0L,
@@ -213,6 +218,8 @@ class TelefyViewModel(
     private val _showStorageSheet = MutableStateFlow(false)
     private val _showCollageDialog = MutableStateFlow(false)
     private val _isRestoringIndex = MutableStateFlow(false)
+    private val _isBackingUpIndex = MutableStateFlow(false)
+    private val _thumbnailsBytes = MutableStateFlow(0L)
     private val _freeSpaceSummary = MutableStateFlow(TelefyRepository.FreeSpaceSummary(0, 0L))
     private val _duplicatePrompt = MutableStateFlow<DuplicatePromptState?>(null)
     private val _activeMemory = MutableStateFlow<MemoryHighlight?>(null)
@@ -223,6 +230,7 @@ class TelefyViewModel(
     private val _isAppUnlocked = MutableStateFlow(false)
     private val _previewCacheBytes = MutableStateFlow(0L)
     private val _searchPresetChip = MutableStateFlow<String?>(null)
+    private var lastAutoSyncAtMs = 0L
 
     private data class BackupAllProgress(
         val isRunning: Boolean = false,
@@ -251,6 +259,17 @@ class TelefyViewModel(
             refreshPreviewCacheBytes()
             runAutomaticSyncCycle(silent = true)
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.filesFlow
+                .map { files -> files.mapNotNull { it.thumbnailLocalPath } }
+                .distinctUntilChanged()
+                .collect { paths ->
+                    val total = paths.sumOf { path ->
+                        File(path).takeIf { it.exists() }?.length() ?: 0L
+                    }
+                    _thumbnailsBytes.value = total
+                }
+        }
     }
 
     private var suppressNextStopVaultLock = false
@@ -276,6 +295,9 @@ class TelefyViewModel(
     }
 
     private suspend fun runAutomaticSyncCycle(silent: Boolean) {
+        val now = System.currentTimeMillis()
+        if (silent && now - lastAutoSyncAtMs < 45_000L) return
+        lastAutoSyncAtMs = now
         val settings = repository.settingsFlow.first()
         if (settings.watchedFolderUris.isNotEmpty() && settings.autoUploadWatchedFolders) {
             scanWatchedFolders(silent = silent)
@@ -330,20 +352,24 @@ class TelefyViewModel(
     private val extraUiFlow = combine(
         _showStorageSheet,
         _isRestoringIndex,
+        _isBackingUpIndex,
         _freeSpaceSummary,
         _duplicatePrompt,
-        extraPrefsFlow
-    ) { showStorage, restoringIdx, freeSpace, dupPrompt, extraPrefs ->
+        extraPrefsFlow,
+        _thumbnailsBytes
+    ) { arr ->
         ExtraUiBundle(
-            showStorage = showStorage,
-            restoringIndex = restoringIdx,
-            freeSpace = freeSpace,
-            duplicatePrompt = dupPrompt,
-            subScreen = extraPrefs.subScreen,
-            isAppUnlocked = extraPrefs.isAppUnlocked,
-            previewCacheBytes = extraPrefs.previewCacheBytes,
-            searchPresetChip = extraPrefs.searchPresetChip,
-            accountAuthState = extraPrefs.accountAuthState
+            showStorage = arr[0] as Boolean,
+            restoringIndex = arr[1] as Boolean,
+            backingUpIndex = arr[2] as Boolean,
+            freeSpace = arr[3] as TelefyRepository.FreeSpaceSummary,
+            duplicatePrompt = arr[4] as DuplicatePromptState?,
+            subScreen = (arr[5] as ExtraPrefsState).subScreen,
+            isAppUnlocked = (arr[5] as ExtraPrefsState).isAppUnlocked,
+            previewCacheBytes = (arr[5] as ExtraPrefsState).previewCacheBytes,
+            searchPresetChip = (arr[5] as ExtraPrefsState).searchPresetChip,
+            accountAuthState = (arr[5] as ExtraPrefsState).accountAuthState,
+            thumbnailsBytes = arr[6] as Long
         )
     }
 
@@ -377,14 +403,14 @@ class TelefyViewModel(
         )
     }
 
-    val uiState: StateFlow<TelefyUiState> = combine(
+    // Heavy library sorting, grouping, duplicate detection & vault decryption run on Dispatchers.Default
+    // and only recompute when underlying data, navigation, or vault key changes — never on overlay/snackbar ticks.
+    private val derivedLibraryFlow = combine(
         baseDataFlow,
-        sessionFlow,
-        overlayFlow
-    ) { base, session, overlay ->
-        val nav = session.nav
+        _navState,
+        _vaultKey
+    ) { base, nav, vaultKey ->
         val settings = base.settings
-        val vaultKey = session.vaultKey
 
         val folderMap = base.folders.associateBy { it.id }
         val breadcrumbs = buildBreadcrumbs(nav.currentFolderId, folderMap)
@@ -465,7 +491,6 @@ class TelefyViewModel(
             .filter { !it.entity.isArchived && (it.category == FileCategory.IMAGE || it.category == FileCategory.VIDEO) }
             .sortedByDescending { it.entity.createdAt }
         val timeline = galleryItems.groupBy { Formatters.timelineGroupLabel(it.entity.createdAt) }
-
         val memories = buildMemories(galleryItems)
 
         val folderCoverMap = mutableMapOf<String, FileEntity>()
@@ -491,10 +516,6 @@ class TelefyViewModel(
             }.sortedByDescending { it.entity.createdAt }
         } else {
             emptyList()
-        }
-
-        val activeTransfers = session.transfers.count {
-            it.status == TransferStatus.QUEUED || it.status == TransferStatus.RUNNING
         }
 
         val photosList = visibleActiveDriveFiles.filter { it.category == FileCategory.IMAGE }
@@ -534,15 +555,8 @@ class TelefyViewModel(
             !it.entity.telegramFileId.isNullOrBlank() || it.entity.savedMessageId != null
         }
 
-        TelefyUiState(
-            currentTab = nav.currentTab,
-            currentSubScreen = overlay.extra.subScreen,
-            isAppUnlocked = overlay.extra.isAppUnlocked,
-            searchPresetChip = overlay.extra.searchPresetChip,
-            currentFolderId = nav.currentFolderId,
+        DerivedLibraryBundle(
             breadcrumbs = breadcrumbs,
-            searchQuery = nav.searchQuery,
-            driveFilter = nav.driveFilter,
             visibleFolders = visibleFolders,
             visibleFiles = visibleFiles,
             allFolders = nonHiddenFolders.filter { !it.isTrashed },
@@ -550,7 +564,6 @@ class TelefyViewModel(
             allMediaFiles = galleryItems,
             galleryTimeline = timeline,
             memories = memories,
-            activeMemory = overlay.activeMemory,
             favoritesCount = visibleActiveDriveFiles.count { it.entity.isStarred },
             archivedCount = visibleActiveDriveFiles.count { it.entity.isArchived },
             trashedCount = trashedFilesList.size + trashedFoldersList.size,
@@ -566,7 +579,6 @@ class TelefyViewModel(
             duplicateReclaimableBytes = duplicateReclaimable,
             trashedFiles = trashedFilesList,
             trashedFolders = trashedFoldersList,
-            previewCacheBytes = overlay.extra.previewCacheBytes,
             photosBytes = photosList.sumOf { it.entity.sizeBytes },
             videosBytes = videosList.sumOf { it.entity.sizeBytes },
             docsBytes = docsList.sumOf { it.entity.sizeBytes },
@@ -574,7 +586,66 @@ class TelefyViewModel(
             folderCoverMap = folderCoverMap,
             folderItemCountMap = folderItemCountMap,
             vaultFiles = vaultFiles,
-            isVaultUnlocked = vaultKey != null,
+            activityLogs = base.logs,
+            settings = settings,
+            totalDriveBytes = base.files.filter { !it.isTrashed }.sumOf { it.sizeBytes },
+            totalChunksCount = base.chunks.size,
+            pendingBackupCount = pendingBackup,
+            backedUpCount = backedUpMedia
+        )
+    }.flowOn(Dispatchers.Default)
+
+    val uiState: StateFlow<TelefyUiState> = combine(
+        derivedLibraryFlow,
+        sessionFlow,
+        overlayFlow
+    ) { lib, session, overlay ->
+        val nav = session.nav
+        val activeTransfers = session.transfers.count {
+            it.status == TransferStatus.QUEUED || it.status == TransferStatus.RUNNING
+        }
+
+        TelefyUiState(
+            currentTab = nav.currentTab,
+            currentSubScreen = overlay.extra.subScreen,
+            isAppUnlocked = overlay.extra.isAppUnlocked,
+            searchPresetChip = overlay.extra.searchPresetChip,
+            currentFolderId = nav.currentFolderId,
+            breadcrumbs = lib.breadcrumbs,
+            searchQuery = nav.searchQuery,
+            driveFilter = nav.driveFilter,
+            visibleFolders = lib.visibleFolders,
+            visibleFiles = lib.visibleFiles,
+            allFolders = lib.allFolders,
+            allDriveFiles = lib.allDriveFiles,
+            allMediaFiles = lib.allMediaFiles,
+            galleryTimeline = lib.galleryTimeline,
+            memories = lib.memories,
+            activeMemory = overlay.activeMemory,
+            favoritesCount = lib.favoritesCount,
+            archivedCount = lib.archivedCount,
+            trashedCount = lib.trashedCount,
+            vaultCount = lib.vaultCount,
+            photosCount = lib.photosCount,
+            videosCount = lib.videosCount,
+            docsCount = lib.docsCount,
+            appsCount = lib.appsCount,
+            archivesCount = lib.archivesCount,
+            hiddenFiles = lib.hiddenFiles,
+            hiddenFolders = lib.hiddenFolders,
+            duplicateGroups = lib.duplicateGroups,
+            duplicateReclaimableBytes = lib.duplicateReclaimableBytes,
+            trashedFiles = lib.trashedFiles,
+            trashedFolders = lib.trashedFolders,
+            previewCacheBytes = overlay.extra.previewCacheBytes,
+            photosBytes = lib.photosBytes,
+            videosBytes = lib.videosBytes,
+            docsBytes = lib.docsBytes,
+            vaultBytes = lib.vaultBytes,
+            folderCoverMap = lib.folderCoverMap,
+            folderItemCountMap = lib.folderItemCountMap,
+            vaultFiles = lib.vaultFiles,
+            isVaultUnlocked = session.vaultKey != null,
             vaultRemainingSeconds = session.countdown,
             vaultError = session.vaultError,
             selectedFolderIds = nav.selectedFolderIds,
@@ -582,12 +653,12 @@ class TelefyViewModel(
             selectedGalleryIds = nav.selectedGalleryIds,
             transfers = session.transfers,
             activeTransferCount = activeTransfers,
-            activityLogs = base.logs,
-            settings = settings,
-            totalDriveBytes = base.files.filter { !it.isTrashed }.sumOf { it.sizeBytes },
-            totalChunksCount = base.chunks.size,
-            pendingBackupCount = pendingBackup,
-            backedUpCount = backedUpMedia,
+            activityLogs = lib.activityLogs,
+            settings = lib.settings,
+            totalDriveBytes = lib.totalDriveBytes,
+            totalChunksCount = lib.totalChunksCount,
+            pendingBackupCount = lib.pendingBackupCount,
+            backedUpCount = lib.backedUpCount,
             isBackingUpAll = overlay.backupAll.isRunning,
             backupAllProgressText = overlay.backupAll.text,
             backupAllFraction = overlay.backupAll.fraction,
@@ -605,14 +676,14 @@ class TelefyViewModel(
             showStorageSheet = overlay.extra.showStorage,
             showCollageDialog = overlay.showCollage,
             isRestoringIndex = overlay.extra.restoringIndex,
+            isBackingUpIndex = overlay.extra.backingUpIndex,
             freeSpaceSummary = overlay.extra.freeSpace,
             duplicatePrompt = overlay.extra.duplicatePrompt,
-            thumbnailsBytes = base.files.mapNotNull { it.thumbnailLocalPath }
-                .sumOf { path -> File(path).takeIf { it.exists() }?.length() ?: 0L },
+            thumbnailsBytes = overlay.extra.thumbnailsBytes,
             previewState = overlay.preview,
             snackbarMessage = overlay.snackbar
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = TelefyUiState()
@@ -1649,13 +1720,20 @@ class TelefyViewModel(
         if (_isRestoringIndex.value) return
         viewModelScope.launch {
             _isRestoringIndex.value = true
-            val res = repository.restoreFromPinnedTelegramIndex()
-            _isRestoringIndex.value = false
-            res.onSuccess {
-                showMessage("Restored ${it.foldersImported} albums, ${it.filesImported} files & thumbnails!")
-            }
-            res.onFailure {
-                showMessage(it.localizedMessage ?: "Restore failed")
+            try {
+                val res = repository.restoreFromPinnedTelegramIndex()
+                res.onSuccess {
+                    showMessage("Restored ${it.foldersImported} albums, ${it.filesImported} files & thumbnails!")
+                }
+                res.onFailure {
+                    showMessage(it.localizedMessage ?: "Restore failed")
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                showMessage(e.localizedMessage ?: "Restore failed safely")
+            } finally {
+                _isRestoringIndex.value = false
             }
         }
     }
@@ -2008,10 +2086,21 @@ class TelefyViewModel(
     }
 
     fun sendBackupIndexToTelegram() {
+        if (_isBackingUpIndex.value) return
         viewModelScope.launch {
-            val res = repository.sendBackupIndexToTelegram()
-            res.onSuccess { showMessage(it) }
-            res.onFailure { showMessage(it.localizedMessage ?: "Failed to send index") }
+            _isBackingUpIndex.value = true
+            try {
+                showMessage("Backing up & pinning index to Telegram...")
+                val res = repository.sendBackupIndexToTelegram()
+                res.onSuccess { showMessage(it) }
+                res.onFailure { showMessage(it.localizedMessage ?: "Failed to backup & pin index") }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                showMessage(e.localizedMessage ?: "Backup & pin failed safely")
+            } finally {
+                _isBackingUpIndex.value = false
+            }
         }
     }
 
@@ -2145,16 +2234,57 @@ class TelefyViewModel(
         val accountAuthState: TelegramAccountAuthState
     )
 
+    private data class DerivedLibraryBundle(
+        val breadcrumbs: List<FolderEntity>,
+        val visibleFolders: List<FolderEntity>,
+        val visibleFiles: List<DisplayFile>,
+        val allFolders: List<FolderEntity>,
+        val allDriveFiles: List<DisplayFile>,
+        val allMediaFiles: List<DisplayFile>,
+        val galleryTimeline: Map<String, List<DisplayFile>>,
+        val memories: List<MemoryHighlight>,
+        val favoritesCount: Int,
+        val archivedCount: Int,
+        val trashedCount: Int,
+        val vaultCount: Int,
+        val photosCount: Int,
+        val videosCount: Int,
+        val docsCount: Int,
+        val appsCount: Int,
+        val archivesCount: Int,
+        val hiddenFiles: List<DisplayFile>,
+        val hiddenFolders: List<FolderEntity>,
+        val duplicateGroups: List<DuplicateGroup>,
+        val duplicateReclaimableBytes: Long,
+        val trashedFiles: List<DisplayFile>,
+        val trashedFolders: List<FolderEntity>,
+        val photosBytes: Long,
+        val videosBytes: Long,
+        val docsBytes: Long,
+        val vaultBytes: Long,
+        val folderCoverMap: Map<String, FileEntity>,
+        val folderItemCountMap: Map<String, Int>,
+        val vaultFiles: List<DisplayFile>,
+        val activityLogs: List<ActivityLogEntity>,
+        val settings: UserSettings,
+        val totalDriveBytes: Long,
+        val totalChunksCount: Int,
+        val pendingBackupCount: Int,
+        val backedUpCount: Int
+    )
+
     private data class ExtraUiBundle(
         val showStorage: Boolean,
         val restoringIndex: Boolean,
+        val backingUpIndex: Boolean,
         val freeSpace: TelefyRepository.FreeSpaceSummary,
         val duplicatePrompt: DuplicatePromptState?,
         val subScreen: SubScreen = SubScreen.NONE,
         val isAppUnlocked: Boolean = false,
         val previewCacheBytes: Long = 0L,
         val searchPresetChip: String? = null,
-        val accountAuthState: TelegramAccountAuthState = TelegramAccountAuthState.Idle
+        val accountAuthState: TelegramAccountAuthState = TelegramAccountAuthState.Idle,
+        val thumbnailsBytes: Long = 0L
     )
 
     private data class SessionBundle(

@@ -45,6 +45,12 @@ data class TelegramPinnedDocumentResult(
     val error: String? = null
 )
 
+data class TelegramPinResult(
+    val ok: Boolean,
+    val error: String? = null,
+    val errorCode: Int = 0
+)
+
 data class TelegramMediaPost(
     val updateId: Long,
     val messageId: Long,
@@ -532,16 +538,17 @@ class TelegramBotClient(
         )
     }
 
-    suspend fun pinChatMessage(
+    suspend fun pinChatMessageDetailed(
         botToken: String,
         chatId: String,
         messageId: Long,
         baseUrl: String? = null
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): TelegramPinResult = withContext(Dispatchers.IO) {
         val root = resolveBaseUrl(baseUrl)
         try {
+            val cleanChatId = chatId.trim()
             val form = FormBody.Builder()
-                .add("chat_id", chatId.trim())
+                .add("chat_id", cleanChatId)
                 .add("message_id", messageId.toString())
                 .add("disable_notification", "true")
                 .build()
@@ -551,13 +558,39 @@ class TelegramBotClient(
                 .build()
             client.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
-                if (raw.isBlank()) return@withContext false
-                JSONObject(raw).optBoolean("ok", false)
+                if (raw.isBlank()) {
+                    return@withContext TelegramPinResult(
+                        ok = false,
+                        error = "HTTP ${resp.code} with empty response",
+                        errorCode = resp.code
+                    )
+                }
+                val json = JSONObject(raw)
+                val ok = json.optBoolean("ok", false)
+                if (ok) {
+                    TelegramPinResult(ok = true)
+                } else {
+                    TelegramPinResult(
+                        ok = false,
+                        error = json.optString("description", "Telegram rejected pin request"),
+                        errorCode = json.optInt("error_code", resp.code)
+                    )
+                }
             }
-        } catch (_: Exception) {
-            false
+        } catch (e: Exception) {
+            TelegramPinResult(
+                ok = false,
+                error = e.localizedMessage ?: "Network error while pinning message"
+            )
         }
     }
+
+    suspend fun pinChatMessage(
+        botToken: String,
+        chatId: String,
+        messageId: Long,
+        baseUrl: String? = null
+    ): Boolean = pinChatMessageDetailed(botToken, chatId, messageId, baseUrl).ok
 
     /**
      * Reads `getChat` -> `pinned_message.document` and downloads its raw text content
@@ -570,6 +603,7 @@ class TelegramBotClient(
         baseUrl: String? = null
     ): TelegramPinnedDocumentResult = withContext(Dispatchers.IO) {
         val root = resolveBaseUrl(baseUrl)
+        val dest = File(tempDir.apply { mkdirs() }, "pinned_restore_${System.currentTimeMillis()}.json")
         try {
             val encodedChat = URLEncoder.encode(chatId.trim(), "UTF-8")
             val chatReq = Request.Builder()
@@ -577,6 +611,12 @@ class TelegramBotClient(
                 .get()
                 .build()
             val chatBody = client.newCall(chatReq).execute().use { it.body?.string().orEmpty() }
+            if (chatBody.isBlank()) {
+                return@withContext TelegramPinnedDocumentResult(
+                    ok = false,
+                    error = "Empty response from Telegram while checking channel."
+                )
+            }
             val chatJson = JSONObject(chatBody)
             if (!chatJson.optBoolean("ok", false)) {
                 return@withContext TelegramPinnedDocumentResult(
@@ -584,7 +624,12 @@ class TelegramBotClient(
                     error = chatJson.optString("description", "Unable to read channel info")
                 )
             }
-            val pinned = chatJson.getJSONObject("result").optJSONObject("pinned_message")
+            val resultObj = chatJson.optJSONObject("result")
+                ?: return@withContext TelegramPinnedDocumentResult(
+                    ok = false,
+                    error = "Invalid channel response from Telegram."
+                )
+            val pinned = resultObj.optJSONObject("pinned_message")
                 ?: return@withContext TelegramPinnedDocumentResult(
                     ok = false,
                     error = "No pinned index backup found in Telegram channel."
@@ -604,17 +649,20 @@ class TelegramBotClient(
             val fileName = doc.optString("file_name", "pinned_index.json")
             val msgId = pinned.optLong("message_id", -1L).takeIf { it > 0L }
 
-            val dest = File(tempDir, "pinned_restore_${System.currentTimeMillis()}.json")
             val ok = downloadFile(botToken, fileId, dest, baseUrl = baseUrl)
             if (!ok || !dest.exists() || dest.length() == 0L) {
-                dest.delete()
                 return@withContext TelegramPinnedDocumentResult(
                     ok = false,
                     error = "Failed to download pinned index file from Telegram."
                 )
             }
+            if (dest.length() > 16L * 1024L * 1024L) {
+                return@withContext TelegramPinnedDocumentResult(
+                    ok = false,
+                    error = "Pinned index file is unexpectedly large (${dest.length() / (1024 * 1024)} MB)."
+                )
+            }
             val text = dest.readText(Charsets.UTF_8)
-            dest.delete()
             TelegramPinnedDocumentResult(
                 ok = true,
                 fileId = fileId,
@@ -627,6 +675,8 @@ class TelegramBotClient(
                 ok = false,
                 error = e.localizedMessage ?: "Failed to fetch pinned index"
             )
+        } finally {
+            runCatching { if (dest.exists()) dest.delete() }
         }
     }
 

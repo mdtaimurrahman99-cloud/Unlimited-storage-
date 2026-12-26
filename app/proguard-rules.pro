@@ -37,6 +37,10 @@
 -dontwarn com.google.mlkit.**
 -dontwarn androidx.media3.**
 -keep class com.example.media.** { *; }
+-keep class com.example.data.crypto.** { *; }
+-keep class com.example.data.telegram.** { *; }
+-keep class com.example.data.preferences.** { *; }
+-keep class androidx.fragment.** { *; }
 
 # TDLib (Telegram Account / Saved Messages MTProto)
 -keep class org.drinkless.tdlib.** { *; }

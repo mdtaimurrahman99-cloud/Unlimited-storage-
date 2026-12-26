@@ -1,6 +1,8 @@
 package com.example
 
 import android.Manifest
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -738,6 +740,15 @@ private fun TelefyFloatingBottomDock(
     val activeFgColor = if (glass.isDark) Color.White else TelefyInk
     val inactiveFgColor = if (glass.isDark) Color(0xFFB7C2D2) else Color(0xFF334155)
 
+    val topSheenBrush = remember(glass.isDark) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = if (glass.isDark) 0.10f else 0.52f),
+                Color.Transparent
+            )
+        )
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -758,14 +769,7 @@ private fun TelefyFloatingBottomDock(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(28.dp)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = if (glass.isDark) 0.10f else 0.52f),
-                            Color.Transparent
-                        )
-                    )
-                )
+                .background(brush = topSheenBrush)
         )
 
         BoxWithConstraints(
@@ -971,7 +975,7 @@ private fun AppLockOverlay(
 
     val triggerPrompt: () -> Unit = remember(context) {
         {
-            val activity = context as? FragmentActivity
+            val activity = context.findFragmentActivity()
             if (activity == null) {
                 onUnlocked()
             } else {
@@ -1059,4 +1063,10 @@ private fun AppLockOverlay(
             }
         }
     }
+}
+
+tailrec fun Context.findFragmentActivity(): FragmentActivity? = when (this) {
+    is FragmentActivity -> this
+    is ContextWrapper -> baseContext.findFragmentActivity()
+    else -> null
 }

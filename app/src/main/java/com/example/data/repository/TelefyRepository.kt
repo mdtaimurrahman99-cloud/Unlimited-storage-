@@ -1935,75 +1935,149 @@ class TelefyRepository(
     suspend fun sendBackupIndexToTelegram(): Result<String> = sendEncryptedIndexBackupAndPin()
 
     suspend fun sendEncryptedIndexBackupAndPin(): Result<String> = withContext(Dispatchers.IO) {
-        val settings = prefs.settingsFlow.first()
-        if (!settings.isBotApiConfigured) {
-            return@withContext Result.failure(IllegalStateException("Configure Telegram Bot Token & Chat ID first to pin an index backup."))
-        }
-        val customBaseUrl = settings.customBotApiUrl.ifBlank { null }
-        val rawJson = exportBackupIndexJson()
-        val encryptedEnvelope = IndexBackupManager.encryptIndexJson(
-            plainJson = rawJson,
-            key = KeystoreSecretStore.getFilesMasterKey()
-        )
-        val tempFile = File(previewCacheDir, "telefy_encrypted_index.json")
-        tempFile.writeText(encryptedEnvelope)
-        val res = telegramClient.sendDocumentWithRetry(
-            botToken = settings.telegramBotToken,
-            chatId = settings.telegramChatId,
-            file = tempFile,
-            uploadFileName = "telefy_index_enc_${System.currentTimeMillis()}.json",
-            caption = "Telefy Encrypted Room Index Backup (AES-256-GCM)",
-            baseUrl = customBaseUrl,
-            maxAttempts = 3
-        )
-        tempFile.delete()
-        if (res.ok) {
+        val tempFile = File(previewCacheDir, "telefy_encrypted_index_${System.currentTimeMillis()}.json")
+        try {
+            val settings = prefs.settingsFlow.first()
+            if (!settings.isBotApiConfigured) {
+                return@withContext Result.failure(
+                    IllegalStateException("Configure Telegram Bot Token & Chat ID first to pin an index backup.")
+                )
+            }
+            val masterKey = KeystoreSecretStore.getFilesMasterKeyOrNull()
+                ?: return@withContext Result.failure(
+                    IllegalStateException("Device security keystore is unavailable. Export a plain JSON backup instead.")
+                )
+            val customBaseUrl = settings.customBotApiUrl.ifBlank { null }
+            val rawJson = exportBackupIndexJson()
+            val encryptedEnvelope = IndexBackupManager.encryptIndexJson(
+                plainJson = rawJson,
+                key = masterKey
+            )
+            tempFile.parentFile?.mkdirs()
+            tempFile.writeText(encryptedEnvelope, Charsets.UTF_8)
+            val res = telegramClient.sendDocumentWithRetry(
+                botToken = settings.telegramBotToken,
+                chatId = settings.telegramChatId,
+                file = tempFile,
+                uploadFileName = "telefy_index_enc_${System.currentTimeMillis()}.json",
+                caption = "Telefy Encrypted Room Index Backup (AES-256-GCM)",
+                baseUrl = customBaseUrl,
+                maxAttempts = 3
+            )
+            if (!res.ok) {
+                log("Index Sync Failed", res.error ?: "Unknown error", "ERROR")
+                return@withContext Result.failure(
+                    IllegalStateException(res.error ?: "Index upload failed")
+                )
+            }
+
             val msgId = res.messageId ?: 0L
-            val pinned = if (msgId > 0L) {
-                telegramClient.pinChatMessage(settings.telegramBotToken, settings.telegramChatId, msgId, customBaseUrl)
-            } else false
+            val pinResult = if (msgId > 0L) {
+                telegramClient.pinChatMessageDetailed(
+                    botToken = settings.telegramBotToken,
+                    chatId = settings.telegramChatId,
+                    messageId = msgId,
+                    baseUrl = customBaseUrl
+                )
+            } else {
+                com.example.data.telegram.TelegramPinResult(
+                    ok = false,
+                    error = "Upload response did not include a message_id."
+                )
+            }
             prefs.setLastPinnedIndexBackup(msgId, System.currentTimeMillis())
-            log(
-                action = "Encrypted Index Backed Up",
-                detail = "Uploaded AES-256-GCM index (msg #$msgId, pinned=$pinned).",
-                level = "SUCCESS"
+            if (pinResult.ok) {
+                log(
+                    action = "Encrypted Index Backed Up",
+                    detail = "Uploaded AES-256-GCM index (msg #$msgId, pinned=true).",
+                    level = "SUCCESS"
+                )
+                Result.success("Encrypted index backed up & pinned in Telegram (msg #$msgId)")
+            } else {
+                val pinReason = pinResult.error ?: "Unknown pin error"
+                log(
+                    action = "Index Uploaded (Pin Failed)",
+                    detail = "Uploaded msg #$msgId, pin rejected: $pinReason",
+                    level = "WARNING"
+                )
+                val hint = if (
+                    pinReason.contains("rights", ignoreCase = true) ||
+                    pinReason.contains("admin", ignoreCase = true) ||
+                    pinReason.contains("pin", ignoreCase = true) ||
+                    pinResult.errorCode == 400 ||
+                    pinResult.errorCode == 403
+                ) {
+                    " Give your bot 'Pin messages' / 'Edit messages' admin permission in the channel."
+                } else {
+                    ""
+                }
+                Result.success("Index uploaded (msg #$msgId), but pin failed: $pinReason.$hint")
+            }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: OutOfMemoryError) {
+            log("Index Backup OOM", "Index too large to encrypt in memory.", "ERROR")
+            Result.failure(
+                IllegalStateException("Library index is too large to encrypt in memory. Try exporting JSON backup locally.")
             )
-            Result.success(
-                if (pinned) "Encrypted index backed up & pinned (msg #$msgId)"
-                else "Encrypted index backed up (msg #$msgId)"
+        } catch (e: Exception) {
+            log("Index Backup Error", e.localizedMessage ?: e::class.java.simpleName, "ERROR")
+            Result.failure(
+                IllegalStateException(e.localizedMessage ?: "Failed to backup & pin index.")
             )
-        } else {
-            log("Index Sync Failed", res.error ?: "Unknown error", "ERROR")
-            Result.failure(IllegalStateException(res.error ?: "Upload failed"))
+        } finally {
+            runCatching { if (tempFile.exists()) tempFile.delete() }
         }
     }
 
     suspend fun restoreFromPinnedTelegramIndex(): Result<BackupIndexImportResult> = withContext(Dispatchers.IO) {
-        val settings = prefs.settingsFlow.first()
-        if (!settings.isBotApiConfigured) {
-            return@withContext Result.failure(IllegalStateException("Connect Telegram Bot Token & Channel ID first to restore a pinned index."))
-        }
-        val customBaseUrl = settings.customBotApiUrl.ifBlank { null }
-        val fetchRes = telegramClient.fetchPinnedIndexDocument(
-            botToken = settings.telegramBotToken,
-            chatId = settings.telegramChatId,
-            tempDir = previewCacheDir,
-            baseUrl = customBaseUrl
-        )
-        if (!fetchRes.ok || fetchRes.contentText.isNullOrBlank()) {
-            return@withContext Result.failure(
-                IllegalStateException(fetchRes.error ?: "No pinned index backup found.")
+        try {
+            val settings = prefs.settingsFlow.first()
+            if (!settings.isBotApiConfigured) {
+                return@withContext Result.failure(
+                    IllegalStateException("Connect Telegram Bot Token & Channel ID first to restore a pinned index.")
+                )
+            }
+            val customBaseUrl = settings.customBotApiUrl.ifBlank { null }
+            val fetchRes = telegramClient.fetchPinnedIndexDocument(
+                botToken = settings.telegramBotToken,
+                chatId = settings.telegramChatId,
+                tempDir = previewCacheDir,
+                baseUrl = customBaseUrl
+            )
+            if (!fetchRes.ok || fetchRes.contentText.isNullOrBlank()) {
+                return@withContext Result.failure(
+                    IllegalStateException(fetchRes.error ?: "No pinned index backup found.")
+                )
+            }
+            val importRes = importBackupIndexJson(fetchRes.contentText)
+            if (importRes.isSuccess) {
+                // Prefetch small thumbnails best-effort so a single bad file never crashes restore
+                runCatching {
+                    val filesWithThumbs = dao.getAllFilesOnce().filter {
+                        !it.isTrashed && !it.isVault &&
+                            !it.thumbnailTelegramFileId.isNullOrBlank() &&
+                            it.thumbnailLocalPath.isNullOrBlank()
+                    }
+                    filesWithThumbs.take(25).forEach { file ->
+                        runCatching { ensureThumbnailCached(file) }
+                    }
+                }
+            }
+            importRes
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: OutOfMemoryError) {
+            log("Index Restore OOM", "Pinned index file exceeded memory limit.", "ERROR")
+            Result.failure(
+                IllegalStateException("Pinned index backup is too large to restore on this device.")
+            )
+        } catch (e: Exception) {
+            log("Index Restore Error", e.localizedMessage ?: e::class.java.simpleName, "ERROR")
+            Result.failure(
+                IllegalStateException(e.localizedMessage ?: "Failed to restore pinned index.")
             )
         }
-        val importRes = importBackupIndexJson(fetchRes.contentText)
-        if (importRes.isSuccess) {
-            // Prefetch small thumbnails immediately so gallery looks populated before full downloads
-            val filesWithThumbs = dao.getAllFilesOnce().filter {
-                !it.isTrashed && !it.isVault && !it.thumbnailTelegramFileId.isNullOrBlank() && it.thumbnailLocalPath.isNullOrBlank()
-            }
-            filesWithThumbs.take(40).forEach { ensureThumbnailCached(it) }
-        }
-        importRes
     }
 
     suspend fun importBackupIndexFromUri(uri: Uri): Result<BackupIndexImportResult> = withContext(Dispatchers.IO) {
@@ -2011,6 +2085,8 @@ class TelefyRepository(
             val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                 ?: return@withContext Result.failure(IllegalStateException("Could not read JSON file."))
             importBackupIndexJson(raw)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: Exception) {
             log("Index Import Failed", e.localizedMessage ?: "Invalid JSON format", "ERROR")
             Result.failure(e)
@@ -2019,9 +2095,18 @@ class TelefyRepository(
 
     suspend fun importBackupIndexJson(rawJson: String): Result<BackupIndexImportResult> = withContext(Dispatchers.IO) {
         try {
+            val isEncrypted = IndexBackupManager.isEncryptedEnvelope(rawJson)
+            val key = if (isEncrypted) {
+                KeystoreSecretStore.getFilesMasterKeyOrNull()
+                    ?: return@withContext Result.failure(
+                        IllegalStateException("Device keystore unavailable to decrypt this index. Use a plain JSON export for cross-device restore.")
+                    )
+            } else {
+                null
+            }
             val unwrapped = IndexBackupManager.unwrapOrDecryptIndexJson(
                 rawJson = rawJson,
-                key = KeystoreSecretStore.getFilesMasterKey()
+                key = key
             )
             val (folders, files, chunks) = IndexBackupManager.parseFromJson(unwrapped)
             dao.upsertFolders(folders)
@@ -2034,9 +2119,18 @@ class TelefyRepository(
                 level = "SUCCESS"
             )
             Result.success(result)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: javax.crypto.AEADBadTagException) {
+            log("Index Decrypt Failed", "Hardware key mismatch (different device or reinstall).", "ERROR")
+            Result.failure(
+                IllegalStateException("Encrypted index could not be decrypted with this device's key (reinstalling generates a new key). Use an exported JSON backup or sync directly from channel.")
+            )
         } catch (e: Exception) {
             log("Index Import Failed", e.localizedMessage ?: "Invalid or undecryptable JSON", "ERROR")
-            Result.failure(e)
+            Result.failure(
+                IllegalStateException(e.localizedMessage ?: "Invalid or undecryptable backup index.")
+            )
         }
     }
 

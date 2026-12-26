@@ -684,4 +684,61 @@ class TelefyCoreUnitTest {
         assertEquals(0 to false, computePrevTrackIndex(1, 3, 1_500L))
         assertEquals(2 to false, computePrevTrackIndex(0, 3, 500L))
     }
+
+    @Test
+    fun mockWebServer_pinChatMessageDetailed_surfacesExactTelegramError() = runBlocking {
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        val client = TelegramBotClient(defaultBaseUrl = baseUrl, delayFn = {})
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(400)
+                .setBody("""{"ok":false,"error_code":400,"description":"Bad Request: not enough rights to manage pinned messages in the chat"}""")
+        )
+        val failRes = client.pinChatMessageDetailed("123:ABC", "-100999", 42L, baseUrl = baseUrl)
+        assertFalse(failRes.ok)
+        assertEquals(400, failRes.errorCode)
+        assertTrue(failRes.error!!.contains("not enough rights", ignoreCase = true))
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true,"result":true}"""))
+        val okRes = client.pinChatMessageDetailed("123:ABC", "-100999", 42L, baseUrl = baseUrl)
+        assertTrue(okRes.ok)
+    }
+
+    @Test
+    fun mockWebServer_fetchPinnedIndexDocument_handlesMissingResultGracefully() = runBlocking {
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        val client = TelegramBotClient(defaultBaseUrl = baseUrl, delayFn = {})
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true}"""))
+        val missingResult = client.fetchPinnedIndexDocument("123:ABC", "-100999", tempDir, baseUrl = baseUrl)
+        assertFalse(missingResult.ok)
+        assertTrue(!missingResult.error.isNullOrBlank())
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true,"result":{"id":-100999}}"""))
+        val noPinned = client.fetchPinnedIndexDocument("123:ABC", "-100999", tempDir, baseUrl = baseUrl)
+        assertFalse(noPinned.ok)
+        assertTrue(noPinned.error!!.contains("No pinned index", ignoreCase = true))
+    }
+
+    @Test
+    fun indexBackupManager_exportsCompactJsonAndSkipsMalformedEntries() {
+        val folder = FolderEntity(id = "f1", name = "Trips", parentId = null, colorKey = "cyan", isStarred = false, isTrashed = false, trashedAt = null, isVault = false, createdAt = 10L, updatedAt = 10L)
+        val compactJson = IndexBackupManager.exportToJson(listOf(folder), emptyList(), emptyList(), "-1001")
+        assertFalse(compactJson.contains("\n  "))
+
+        val dirtyJson = """
+            {
+              "schema": "telefy_cloud_backup_v3",
+              "folders": [{"id": "f1", "name": "Trips"}, {"bad": true}, "oops"],
+              "files": [{"id": "missing_name"}],
+              "chunks": [{"id": "c1", "fileId": ""}]
+            }
+        """.trimIndent()
+        val (folders, files, chunks) = IndexBackupManager.parseFromJson(dirtyJson)
+        assertEquals(1, folders.size)
+        assertEquals("Trips", folders.first().name)
+        assertEquals(0, files.size)
+        assertEquals(0, chunks.size)
+    }
 }
