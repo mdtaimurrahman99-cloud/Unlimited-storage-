@@ -2,6 +2,7 @@ package com.example.data.telegram
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -136,6 +137,66 @@ class TelegramBotClient(
                 destFile.takeIf { it.exists() && it.length() > 0L }
             } catch (_: Exception) {
                 null
+            }
+        }
+
+        /**
+         * Extracts a JPEG preview frame from a video file (max dimension 320px) using
+         * OPTION_CLOSEST_SYNC for fast, low-memory thumbnail generation.
+         */
+        fun generateVideoThumbnailFile(
+            videoFile: File,
+            destFile: File,
+            maxDimensionPx: Int = 320
+        ): File? {
+            val retriever = MediaMetadataRetriever()
+            return try {
+                retriever.setDataSource(videoFile.absolutePath)
+                val frame = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: return null
+                val scale = minOf(
+                    1f,
+                    maxDimensionPx.toFloat() / maxOf(frame.width, frame.height).coerceAtLeast(1).toFloat()
+                )
+                val targetW = (frame.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (frame.height * scale).toInt().coerceAtLeast(1)
+                val scaled = if (scale < 1f) {
+                    Bitmap.createScaledBitmap(frame, targetW, targetH, true).also {
+                        if (it != frame) frame.recycle()
+                    }
+                } else frame
+
+                destFile.parentFile?.mkdirs()
+                FileOutputStream(destFile).use { out ->
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 76, out)
+                }
+                scaled.recycle()
+                destFile.takeIf { it.exists() && it.length() > 0L }
+            } catch (_: Exception) {
+                null
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+
+        /**
+         * Extracts basic video dimensions and duration in seconds for Telegram `sendVideo` streaming metadata.
+         */
+        fun extractVideoMetadata(videoFile: File): Triple<Int, Int, Int>? {
+            val retriever = MediaMetadataRetriever()
+            return try {
+                retriever.setDataSource(videoFile.absolutePath)
+                val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                val (w, h) = if (rotation == 90 || rotation == 270) height to width else width to height
+                Triple(w.coerceAtLeast(0), h.coerceAtLeast(0), (durationMs / 1000L).toInt().coerceAtLeast(0))
+            } catch (_: Exception) {
+                null
+            } finally {
+                runCatching { retriever.release() }
             }
         }
     }
@@ -327,6 +388,148 @@ class TelegramBotClient(
             }
         }
         return lastResult
+    }
+
+    /**
+     * Uploads a single non-encrypted video via Telegram Bot API `sendVideo` with
+     * `supports_streaming = true` so videos stream directly inside Telegram and Telefy.
+     */
+    suspend fun sendVideo(
+        botToken: String,
+        chatId: String,
+        file: File,
+        uploadFileName: String,
+        mimeType: String = "video/mp4",
+        caption: String? = null,
+        thumbnailFile: File? = null,
+        width: Int = 0,
+        height: Int = 0,
+        durationSeconds: Int = 0,
+        baseUrl: String? = null,
+        onProgress: (written: Long, total: Long) -> Unit = { _, _ -> }
+    ): TelegramUploadResult = withContext(Dispatchers.IO) {
+        val root = resolveBaseUrl(baseUrl)
+        try {
+            val fileBody = ProgressFileRequestBody(file, onProgress, contentMimeType = mimeType)
+            val multipartBuilder = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("chat_id", chatId.trim())
+                .addFormDataPart("supports_streaming", "true")
+                .addFormDataPart("video", uploadFileName, fileBody)
+            if (width > 0) multipartBuilder.addFormDataPart("width", width.toString())
+            if (height > 0) multipartBuilder.addFormDataPart("height", height.toString())
+            if (durationSeconds > 0) multipartBuilder.addFormDataPart("duration", durationSeconds.toString())
+            if (!caption.isNullOrBlank()) {
+                multipartBuilder.addFormDataPart("caption", caption.take(1024))
+            }
+            if (thumbnailFile != null && thumbnailFile.exists() && thumbnailFile.length() > 0L) {
+                multipartBuilder.addFormDataPart(
+                    "thumbnail",
+                    "thumb.jpg",
+                    ProgressFileRequestBody(thumbnailFile, { _, _ -> }, contentMimeType = "image/jpeg")
+                )
+            }
+
+            val req = Request.Builder()
+                .url("$root/bot${botToken.trim()}/sendVideo")
+                .post(multipartBuilder.build())
+                .build()
+
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val httpCode = resp.code
+                if (raw.isBlank()) {
+                    val headerRetry = resp.header("Retry-After")?.toLongOrNull()
+                    return@withContext TelegramUploadResult(
+                        ok = false,
+                        error = "HTTP $httpCode",
+                        retryAfterSeconds = headerRetry,
+                        httpCode = httpCode
+                    )
+                }
+                val json = JSONObject(raw)
+                if (!json.optBoolean("ok", false)) {
+                    val paramRetry = json.optJSONObject("parameters")?.optLong("retry_after", -1L)
+                        ?.takeIf { it > 0L }
+                    val headerRetry = resp.header("Retry-After")?.toLongOrNull()?.takeIf { it > 0L }
+                    val desc = json.optString("description", "Telegram video upload rejected")
+                    val regexRetry = Regex("retry after (\\d+)", RegexOption.IGNORE_CASE)
+                        .find(desc)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                    return@withContext TelegramUploadResult(
+                        ok = false,
+                        error = desc,
+                        retryAfterSeconds = paramRetry ?: headerRetry ?: regexRetry,
+                        httpCode = httpCode
+                    )
+                }
+                val result = json.getJSONObject("result")
+                val messageId = result.optLong("message_id", -1L).takeIf { it > 0 }
+                val fileId = result.optJSONObject("video")?.optString("file_id")
+                    ?: result.optJSONObject("document")?.optString("file_id")
+                TelegramUploadResult(
+                    ok = !fileId.isNullOrBlank(),
+                    fileId = fileId,
+                    messageId = messageId,
+                    error = if (fileId.isNullOrBlank()) "Missing file_id in Telegram video response" else null,
+                    httpCode = httpCode
+                )
+            }
+        } catch (e: Exception) {
+            TelegramUploadResult(
+                ok = false,
+                error = e.localizedMessage ?: "Telegram video upload failed"
+            )
+        }
+    }
+
+    /**
+     * Tries `sendVideo` first for native streaming playback; on non-rate-limit rejection
+     * falls back automatically to `sendDocumentWithRetry` so uploads never stall.
+     */
+    suspend fun sendVideoWithFallback(
+        botToken: String,
+        chatId: String,
+        file: File,
+        uploadFileName: String,
+        mimeType: String = "video/mp4",
+        caption: String? = null,
+        thumbnailFile: File? = null,
+        width: Int = 0,
+        height: Int = 0,
+        durationSeconds: Int = 0,
+        baseUrl: String? = null,
+        onAttemptFailed: suspend (attempt: Int, error: String, waitSeconds: Long) -> Unit = { _, _, _ -> },
+        onProgress: (written: Long, total: Long) -> Unit = { _, _ -> }
+    ): TelegramUploadResult {
+        val videoRes = sendVideo(
+            botToken = botToken,
+            chatId = chatId,
+            file = file,
+            uploadFileName = uploadFileName,
+            mimeType = mimeType,
+            caption = caption,
+            thumbnailFile = thumbnailFile,
+            width = width,
+            height = height,
+            durationSeconds = durationSeconds,
+            baseUrl = baseUrl,
+            onProgress = onProgress
+        )
+        if (videoRes.ok && !videoRes.fileId.isNullOrBlank()) return videoRes
+
+        // Fall back smoothly to sendDocumentWithRetry so unusual containers (e.g. MKV/AVI) still upload cleanly.
+        onAttemptFailed(1, videoRes.error ?: "sendVideo fallback", 0L)
+        return sendDocumentWithRetry(
+            botToken = botToken,
+            chatId = chatId,
+            file = file,
+            uploadFileName = uploadFileName,
+            caption = caption,
+            baseUrl = baseUrl,
+            maxAttempts = 3,
+            onAttemptFailed = onAttemptFailed,
+            onProgress = onProgress
+        )
     }
 
     suspend fun pinChatMessage(
@@ -744,21 +947,30 @@ class TelegramBotClient(
 
     private class ProgressFileRequestBody(
         private val file: File,
-        private val onProgress: (written: Long, total: Long) -> Unit
+        private val onProgress: (written: Long, total: Long) -> Unit,
+        private val contentMimeType: String = "application/octet-stream"
     ) : RequestBody() {
-        override fun contentType() = "application/octet-stream".toMediaType()
+        override fun contentType() = runCatching { contentMimeType.toMediaType() }
+            .getOrElse { "application/octet-stream".toMediaType() }
+
         override fun contentLength(): Long = file.length()
+
         override fun writeTo(sink: BufferedSink) {
             val total = file.length()
-            val buf = ByteArray(64 * 1024)
+            val buf = ByteArray(256 * 1024)
             var uploaded = 0L
+            var lastEmitMs = 0L
             FileInputStream(file).use { input ->
                 while (true) {
                     val read = input.read(buf)
                     if (read <= 0) break
                     sink.write(buf, 0, read)
                     uploaded += read
-                    onProgress(uploaded, total)
+                    val now = System.currentTimeMillis()
+                    if (now - lastEmitMs >= 120L || uploaded >= total) {
+                        lastEmitMs = now
+                        onProgress(uploaded, total)
+                    }
                 }
             }
         }

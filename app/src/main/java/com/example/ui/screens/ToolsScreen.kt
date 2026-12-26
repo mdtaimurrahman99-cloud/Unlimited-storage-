@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import com.example.ui.theme.LocalLiquidGlass
 import com.example.ui.theme.TelefyCharcoalCard
 import com.example.ui.theme.TelefyCharcoalTrack
+import com.example.ui.theme.liquidGlass
 import com.example.ui.utils.Formatters
 import com.example.ui.viewmodel.DriveFilter
 import com.example.ui.viewmodel.MainTab
@@ -237,9 +238,10 @@ fun ToolsScreen(
                 )
                 Surface(
                     shape = RoundedCornerShape(28.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    shadowElevation = if (glass.isDark) 0.dp else 1.dp,
-                    modifier = Modifier.fillMaxWidth()
+                    color = Color.Transparent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .liquidGlass(shape = RoundedCornerShape(28.dp))
                 ) {
                     Column {
                         ToolRowItem(
@@ -306,9 +308,10 @@ fun ToolsScreen(
                 )
                 Surface(
                     shape = RoundedCornerShape(28.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    shadowElevation = if (glass.isDark) 0.dp else 1.dp,
-                    modifier = Modifier.fillMaxWidth()
+                    color = Color.Transparent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .liquidGlass(shape = RoundedCornerShape(28.dp))
                 ) {
                     Column {
                         ToolRowItem(

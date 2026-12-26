@@ -100,6 +100,7 @@ import com.example.ui.theme.PhotosPurple
 import com.example.ui.theme.PhotosYellow
 import com.example.ui.theme.TelefyCharcoalCard
 import com.example.ui.theme.TelefyInk
+import com.example.ui.theme.liquidGlass
 import com.example.ui.utils.Formatters
 import com.example.ui.viewmodel.TelefyUiState
 import com.example.ui.viewmodel.TelefyViewModel
@@ -1170,8 +1171,10 @@ private fun CloudFeaturePillRow(
     ) {
         Surface(
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.size(48.dp)
+            color = Color.Transparent,
+            modifier = Modifier
+                .size(48.dp)
+                .liquidGlass(shape = CircleShape, elevated = true)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(

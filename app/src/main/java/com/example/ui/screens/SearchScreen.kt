@@ -62,6 +62,8 @@ import coil.compose.AsyncImage
 import com.example.data.local.FolderEntity
 import com.example.ui.theme.LocalLiquidGlass
 import com.example.ui.theme.TelefyInk
+import com.example.ui.theme.liquidGlass
+import com.example.ui.theme.liquidGlassPill
 import com.example.ui.utils.FileCategory
 import com.example.ui.utils.Formatters
 import com.example.ui.utils.resolveDisplayThumbnailFile
@@ -175,11 +177,11 @@ fun SearchScreen(
 
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
-                shadowElevation = if (glass.isDark) 0.dp else 1.dp,
+                color = Color.Transparent,
                 modifier = Modifier
                     .weight(1f)
                     .height(52.dp)
+                    .liquidGlass(shape = CircleShape, elevated = true)
             ) {
                 Row(
                     modifier = Modifier
@@ -245,11 +247,6 @@ fun SearchScreen(
         ) {
             SearchChip.entries.forEach { chip ->
                 val selected = activeChip == chip
-                val bg = when {
-                    selected && glass.isDark -> Color(0xFFF3F4F6)
-                    selected -> TelefyInk
-                    else -> MaterialTheme.colorScheme.surface
-                }
                 val fg = when {
                     selected && glass.isDark -> TelefyInk
                     selected -> Color.White
@@ -258,10 +255,14 @@ fun SearchScreen(
                 Surface(
                     onClick = { activeChip = chip },
                     shape = CircleShape,
-                    color = bg,
-                    shadowElevation = if (glass.isDark || selected) 0.dp else 1.dp,
+                    color = Color.Transparent,
                     modifier = Modifier
                         .height(48.dp)
+                        .liquidGlassPill(
+                            shape = CircleShape,
+                            isSelected = selected,
+                            accentColor = if (glass.isDark) Color(0xFFF3F4F6) else TelefyInk
+                        )
                         .testTag("search_chip_${chip.name.lowercase()}")
                 ) {
                     Box(
@@ -294,9 +295,10 @@ fun SearchScreen(
                 ) {
                     Surface(
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surface,
-                        shadowElevation = if (glass.isDark) 0.dp else 2.dp,
-                        modifier = Modifier.size(92.dp)
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .size(92.dp)
+                            .liquidGlass(shape = CircleShape, elevated = true)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -371,9 +373,10 @@ private fun SearchFolderCardRow(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
+        color = Color.Transparent,
         modifier = Modifier
             .fillMaxWidth()
+            .liquidGlass(shape = RoundedCornerShape(22.dp))
             .testTag("search_folder_${folder.id}")
     ) {
         Row(
@@ -429,7 +432,7 @@ private fun SearchFileCardRow(
     onClick: () -> Unit
 ) {
     val thumbFile = remember(item.entity.id, item.entity.thumbnailLocalPath) {
-        if (item.category == FileCategory.IMAGE && !item.entity.isEncrypted) {
+        if ((item.category == FileCategory.IMAGE || item.category == FileCategory.VIDEO) && !item.entity.isEncrypted) {
             resolveDisplayThumbnailFile(chunksBaseDir, item.entity)
         } else null
     }
@@ -448,9 +451,10 @@ private fun SearchFileCardRow(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
+        color = Color.Transparent,
         modifier = Modifier
             .fillMaxWidth()
+            .liquidGlass(shape = RoundedCornerShape(22.dp))
             .testTag("search_file_${item.entity.id}")
     ) {
         Row(

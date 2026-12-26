@@ -81,6 +81,7 @@ import com.example.ui.components.ConfirmDeleteDialog
 import com.example.ui.components.SubScreenTopBar
 import com.example.ui.theme.LocalLiquidGlass
 import com.example.ui.theme.TelefyInk
+import com.example.ui.theme.liquidGlass
 import com.example.ui.utils.FileCategory
 import com.example.ui.utils.Formatters
 import com.example.ui.utils.resolveDisplayThumbnailFile
@@ -125,8 +126,10 @@ fun DuplicatesScreen(
                         viewModel.rebuildFileIndex()
                     },
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.size(48.dp)
+                    color = Color.Transparent,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .liquidGlass(shape = CircleShape, elevated = true)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -256,8 +259,10 @@ private fun DuplicateGroupCard(
     val sampleSize = group.files.firstOrNull()?.entity?.sizeBytes ?: 0L
     Surface(
         shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.fillMaxWidth()
+        color = Color.Transparent,
+        modifier = Modifier
+            .fillMaxWidth()
+            .liquidGlass(shape = RoundedCornerShape(24.dp))
     ) {
         Column(modifier = Modifier.padding(vertical = 12.dp)) {
             Row(
@@ -438,9 +443,10 @@ fun RecycleBinScreen(
                     Surface(
                         onClick = viewModel::restoreAllTrash,
                         shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.surface,
+                        color = Color.Transparent,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .liquidGlass(shape = RoundedCornerShape(22.dp))
                             .testTag("recycle_bin_restore_all")
                     ) {
                         Row(
@@ -482,8 +488,10 @@ fun RecycleBinScreen(
                 items(folders, key = { "trash_folder_${it.id}" }) { folder ->
                     Surface(
                         shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.fillMaxWidth()
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlass(shape = RoundedCornerShape(22.dp))
                     ) {
                         Row(
                             modifier = Modifier
@@ -542,8 +550,10 @@ fun RecycleBinScreen(
                     val daysLeft = Formatters.trashDaysRemaining(file.entity.trashedAt ?: file.entity.updatedAt)
                     Surface(
                         shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.fillMaxWidth()
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlass(shape = RoundedCornerShape(22.dp))
                     ) {
                         Row(
                             modifier = Modifier
@@ -641,8 +651,10 @@ fun HiddenFilesScreen(
                 Surface(
                     onClick = { viewModel.rebuildFileIndex() },
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.size(48.dp)
+                    color = Color.Transparent,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .liquidGlass(shape = CircleShape, elevated = true)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -663,8 +675,10 @@ fun HiddenFilesScreen(
             item(key = "hidden_toggle") {
                 Surface(
                     shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth()
+                    color = Color.Transparent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .liquidGlass(shape = RoundedCornerShape(22.dp))
                 ) {
                     Row(
                         modifier = Modifier
@@ -705,8 +719,10 @@ fun HiddenFilesScreen(
                     ) {
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surface,
-                            modifier = Modifier.size(84.dp)
+                            color = Color.Transparent,
+                            modifier = Modifier
+                                .size(84.dp)
+                                .liquidGlass(shape = CircleShape, elevated = true)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -731,8 +747,10 @@ fun HiddenFilesScreen(
                 items(hiddenFolders, key = { "hidden_folder_${it.id}" }) { folder ->
                     Surface(
                         shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.fillMaxWidth()
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlass(shape = RoundedCornerShape(22.dp))
                     ) {
                         Row(
                             modifier = Modifier
@@ -773,8 +791,10 @@ fun HiddenFilesScreen(
                     Surface(
                         onClick = { viewModel.openPreview(file, hiddenFiles) },
                         shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.fillMaxWidth()
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlass(shape = RoundedCornerShape(22.dp))
                     ) {
                         Row(
                             modifier = Modifier
@@ -887,10 +907,11 @@ fun InstalledAppsScreen(
         Surface(
             onClick = { apkPickerLauncher.launch(arrayOf("application/vnd.android.package-archive", "*/*")) },
             shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surface,
+            color = Color.Transparent,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 6.dp)
+                .liquidGlass(shape = RoundedCornerShape(22.dp), elevated = true)
                 .testTag("pick_apk_file_button")
         ) {
             Row(
@@ -954,8 +975,10 @@ fun InstalledAppsScreen(
                     items(apps, key = { it.packageName }) { app ->
                         Surface(
                             shape = RoundedCornerShape(22.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            modifier = Modifier.fillMaxWidth()
+                            color = Color.Transparent,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .liquidGlass(shape = RoundedCornerShape(22.dp))
                         ) {
                             Row(
                                 modifier = Modifier
@@ -1185,8 +1208,10 @@ private fun EmptyUtilityState(
         ) {
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.size(88.dp)
+                color = Color.Transparent,
+                modifier = Modifier
+                    .size(88.dp)
+                    .liquidGlass(shape = CircleShape, elevated = true)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(

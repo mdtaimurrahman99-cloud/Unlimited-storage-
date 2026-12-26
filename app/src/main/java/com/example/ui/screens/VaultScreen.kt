@@ -78,6 +78,7 @@ import com.example.ui.components.categoryVisual
 import com.example.ui.theme.LocalLiquidGlass
 import com.example.ui.theme.PhotosGreen
 import com.example.ui.theme.TelefyInk
+import com.example.ui.theme.liquidGlass
 import com.example.ui.utils.Formatters
 import com.example.ui.viewmodel.DisplayFile
 import com.example.ui.viewmodel.MainTab
@@ -278,11 +279,11 @@ fun VaultScreen(
             // Active Vault Session Card
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surface,
-                shadowElevation = if (glass.isDark) 0.dp else 0.5.dp,
+                color = Color.Transparent,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .liquidGlass(shape = RoundedCornerShape(24.dp))
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -382,8 +383,10 @@ fun VaultScreen(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(28.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.fillMaxWidth()
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlass(shape = RoundedCornerShape(28.dp))
                     ) {
                         Column(
                             modifier = Modifier.padding(28.dp),
@@ -431,9 +434,10 @@ fun VaultScreen(
                                 viewModel.openPreview(file)
                             },
                             shape = RoundedCornerShape(22.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            shadowElevation = if (glass.isDark) 0.dp else 0.5.dp,
-                            modifier = Modifier.fillMaxWidth()
+                            color = Color.Transparent,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .liquidGlass(shape = RoundedCornerShape(22.dp))
                         ) {
                             Row(
                                 modifier = Modifier
@@ -543,9 +547,10 @@ private fun VaultLockGate(
     ) {
         Surface(
             shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surface,
-            shadowElevation = if (glass.isDark) 0.dp else 1.dp,
-            modifier = Modifier.fillMaxWidth()
+            color = Color.Transparent,
+            modifier = Modifier
+                .fillMaxWidth()
+                .liquidGlass(shape = RoundedCornerShape(28.dp), elevated = true)
         ) {
             Column(
                 modifier = Modifier.padding(24.dp),

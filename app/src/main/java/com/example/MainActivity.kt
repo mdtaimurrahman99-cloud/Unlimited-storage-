@@ -695,38 +695,46 @@ private fun TelefyFloatingBottomDock(
         label = "dock_pill_scale_y"
     )
 
-    val dockShape = RoundedCornerShape(36.dp)
-    val dockBrush = Brush.verticalGradient(
-        colors = listOf(glass.dockBackgroundTop, glass.dockBackgroundBottom)
-    )
-    val dockBorderBrush = Brush.linearGradient(
-        colors = listOf(
-            Color.White.copy(alpha = if (glass.isDark) 0.34f else 0.96f),
-            Color.White.copy(alpha = if (glass.isDark) 0.14f else 0.56f),
-            if (glass.isDark) Color(0xFF38BDF8).copy(alpha = 0.24f) else Color(0xFF93C5FD).copy(alpha = 0.52f)
-        )
-    )
-    val activeLensBrush = if (glass.isDark) {
+    val dockShape = remember { RoundedCornerShape(36.dp) }
+    val dockBrush = remember(glass.dockBackgroundTop, glass.dockBackgroundBottom) {
         Brush.verticalGradient(
-            colors = listOf(
-                Color.White.copy(alpha = if (isDragging) 0.34f else 0.24f),
-                Color(0xFF60A5FA).copy(alpha = if (isDragging) 0.24f else 0.14f)
-            )
+            colors = listOf(glass.dockBackgroundTop, glass.dockBackgroundBottom)
         )
-    } else {
-        Brush.verticalGradient(
+    }
+    val dockBorderBrush = remember(glass.isDark) {
+        Brush.linearGradient(
             colors = listOf(
-                Color.White.copy(alpha = if (isDragging) 0.88f else 0.72f),
-                Color(0xFFDBEAFE).copy(alpha = if (isDragging) 0.72f else 0.52f)
+                Color.White.copy(alpha = if (glass.isDark) 0.36f else 0.98f),
+                Color.White.copy(alpha = if (glass.isDark) 0.14f else 0.56f),
+                if (glass.isDark) Color(0xFF38BDF8).copy(alpha = 0.28f) else Color(0xFF93C5FD).copy(alpha = 0.56f)
             )
         )
     }
-    val activeLensBorder = Brush.linearGradient(
-        colors = listOf(
-            Color.White.copy(alpha = if (glass.isDark) 0.65f else 1f),
-            if (glass.isDark) Color(0xFF7DD3FC).copy(alpha = 0.42f) else Color(0xFF93C5FD).copy(alpha = 0.55f)
+    val activeLensBrush = remember(glass.isDark, isDragging) {
+        if (glass.isDark) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = if (isDragging) 0.34f else 0.24f),
+                    Color(0xFF60A5FA).copy(alpha = if (isDragging) 0.24f else 0.14f)
+                )
+            )
+        } else {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = if (isDragging) 0.88f else 0.72f),
+                    Color(0xFFDBEAFE).copy(alpha = if (isDragging) 0.72f else 0.52f)
+                )
+            )
+        }
+    }
+    val activeLensBorder = remember(glass.isDark) {
+        Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = if (glass.isDark) 0.65f else 1f),
+                if (glass.isDark) Color(0xFF7DD3FC).copy(alpha = 0.42f) else Color(0xFF93C5FD).copy(alpha = 0.55f)
+            )
         )
-    )
+    }
     val activeFgColor = if (glass.isDark) Color.White else TelefyInk
     val inactiveFgColor = if (glass.isDark) Color(0xFFB7C2D2) else Color(0xFF334155)
 

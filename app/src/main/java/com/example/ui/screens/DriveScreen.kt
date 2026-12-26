@@ -109,6 +109,7 @@ import com.example.ui.components.MoveToFolderDialog
 import com.example.ui.components.RenameDialog
 import com.example.ui.theme.LocalLiquidGlass
 import com.example.ui.theme.TelefyInk
+import com.example.ui.theme.liquidGlass
 import com.example.ui.utils.FileCategory
 import com.example.ui.utils.Formatters
 import com.example.ui.utils.resolveDisplayThumbnailFile
@@ -730,9 +731,10 @@ private fun AllFilesPermissionPrompt(
     ) {
         Surface(
             shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surface,
-            shadowElevation = if (glass.isDark) 0.dp else 1.dp,
-            modifier = Modifier.fillMaxWidth()
+            color = Color.Transparent,
+            modifier = Modifier
+                .fillMaxWidth()
+                .liquidGlass(shape = RoundedCornerShape(28.dp), elevated = true)
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 32.dp),
@@ -799,8 +801,10 @@ private fun EmptyDeviceFolderState(modifier: Modifier = Modifier) {
         ) {
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.size(72.dp)
+                color = Color.Transparent,
+                modifier = Modifier
+                    .size(72.dp)
+                    .liquidGlass(shape = CircleShape, elevated = true)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -847,10 +851,10 @@ private fun DeviceFileListCard(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = if (isDark) 0.dp else 0.5.dp,
+        color = Color.Transparent,
         modifier = Modifier
             .fillMaxWidth()
+            .liquidGlass(shape = RoundedCornerShape(22.dp))
             .testTag("device_item_${item.name}")
     ) {
         Row(
@@ -975,11 +979,11 @@ private fun DeviceFileGridTile(
     ) {
         Surface(
             shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surface,
-            shadowElevation = if (isDark) 0.dp else 0.5.dp,
+            color = Color.Transparent,
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
+                .liquidGlass(shape = RoundedCornerShape(22.dp))
         ) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 if (!item.isDirectory && item.category == FileCategory.IMAGE) {
@@ -1226,8 +1230,10 @@ private fun FilteredCloudCollectionView(
             ) {
                 Surface(
                     shape = RoundedCornerShape(28.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth()
+                    color = Color.Transparent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .liquidGlass(shape = RoundedCornerShape(28.dp), elevated = true)
                 ) {
                     Column(
                         modifier = Modifier.padding(24.dp),
@@ -1330,9 +1336,10 @@ private fun FilteredCloudCollectionView(
                                 )
                             },
                             shape = RoundedCornerShape(22.dp),
-                            color = MaterialTheme.colorScheme.surface,
+                            color = Color.Transparent,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .liquidGlass(shape = RoundedCornerShape(22.dp))
                                 .testTag("device_audio_${track.id}")
                         ) {
                             Row(

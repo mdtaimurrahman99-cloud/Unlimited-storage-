@@ -81,6 +81,7 @@ import com.example.ui.components.ConfirmDeleteDialog
 import com.example.ui.theme.LocalLiquidGlass
 import com.example.ui.theme.PhotosGreen
 import com.example.ui.theme.TelefyInk
+import com.example.ui.theme.liquidGlass
 import com.example.ui.utils.FileCategory
 import com.example.ui.utils.resolveDisplayThumbnailFile
 import com.example.ui.viewmodel.DisplayFile
@@ -596,9 +597,10 @@ private fun DeviceMediaPermissionCard(
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         Surface(
             shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surface,
-            shadowElevation = if (glass.isDark) 0.dp else 1.dp,
-            modifier = Modifier.fillMaxWidth()
+            color = Color.Transparent,
+            modifier = Modifier
+                .fillMaxWidth()
+                .liquidGlass(shape = RoundedCornerShape(28.dp), elevated = true)
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 32.dp),
@@ -784,8 +786,10 @@ private fun EmptyMediaState(message: String) {
         ) {
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.size(72.dp)
+                color = Color.Transparent,
+                modifier = Modifier
+                    .size(72.dp)
+                    .liquidGlass(shape = CircleShape, elevated = true)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -826,8 +830,10 @@ private fun CloudPhotosGridContent(
         ) {
             Surface(
                 shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth()
+                color = Color.Transparent,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .liquidGlass(shape = RoundedCornerShape(28.dp), elevated = true)
             ) {
                 Column(
                     modifier = Modifier.padding(28.dp),
@@ -884,8 +890,10 @@ private fun CloudPhotosGridContent(
                 item(span = { GridItemSpan(effectiveColumns) }) {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.fillMaxWidth()
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlass(shape = RoundedCornerShape(20.dp))
                     ) {
                         Column(
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),

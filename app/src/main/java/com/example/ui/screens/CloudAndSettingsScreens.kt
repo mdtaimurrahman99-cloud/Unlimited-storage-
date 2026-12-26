@@ -119,6 +119,7 @@ import com.example.ui.theme.TelefyCharcoalCard
 import com.example.ui.theme.TelefyInk
 import com.example.ui.theme.WarmDisclaimerBg
 import com.example.ui.theme.WarmDisclaimerIcon
+import com.example.ui.theme.liquidGlass
 import com.example.ui.utils.Formatters
 import com.example.ui.viewmodel.MainTab
 import com.example.ui.viewmodel.SubScreen
@@ -168,10 +169,10 @@ fun CloudHubScreen(
                 Surface(
                     onClick = { viewModel.openSubScreen(SubScreen.SETTINGS) },
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surface,
-                    shadowElevation = if (glass.isDark) 0.dp else 1.dp,
+                    color = Color.Transparent,
                     modifier = Modifier
                         .size(48.dp)
+                        .liquidGlass(shape = CircleShape, elevated = true)
                         .testTag("cloud_settings_gear_button")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -371,8 +372,10 @@ fun CloudHubScreen(
             item(key = "cloud_actions_card") {
                 Surface(
                     shape = RoundedCornerShape(26.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth()
+                    color = Color.Transparent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .liquidGlass(shape = RoundedCornerShape(26.dp))
                 ) {
                     Column {
                         SettingsActionRow(
@@ -481,8 +484,10 @@ private fun CloudFeatureItem(
     ) {
         Surface(
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.size(48.dp)
+            color = Color.Transparent,
+            modifier = Modifier
+                .size(48.dp)
+                .liquidGlass(shape = CircleShape, elevated = true)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -1429,8 +1434,10 @@ private fun SettingsSectionBlock(
         )
         Surface(
             shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.fillMaxWidth()
+            color = Color.Transparent,
+            modifier = Modifier
+                .fillMaxWidth()
+                .liquidGlass(shape = RoundedCornerShape(24.dp))
         ) {
             Column { content() }
         }

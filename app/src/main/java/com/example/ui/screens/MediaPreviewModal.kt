@@ -668,25 +668,16 @@ private fun VideoPlayerPreview(
     var playbackError by remember(localFile.absolutePath) { mutableStateOf<String?>(null) }
 
     val exoPlayer = remember(localFile.absolutePath, resolvedMime) {
-        ExoPlayer.Builder(context)
-            .setAudioAttributes(
-                androidx.media3.common.AudioAttributes.Builder()
-                    .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
-                    .setUsage(androidx.media3.common.C.USAGE_MEDIA)
-                    .build(),
-                true
+        buildTunedExoPlayer(context, isVideo = true).apply {
+            setMediaItem(
+                MediaItem.Builder()
+                    .setUri(Uri.fromFile(localFile))
+                    .setMimeType(resolvedMime)
+                    .build()
             )
-            .build()
-            .apply {
-                setMediaItem(
-                    MediaItem.Builder()
-                        .setUri(Uri.fromFile(localFile))
-                        .setMimeType(resolvedMime)
-                        .build()
-                )
-                prepare()
-                playWhenReady = isCurrentPage
-            }
+            prepare()
+            playWhenReady = isCurrentPage
+        }
     }
 
     LaunchedEffect(isCurrentPage, exoPlayer) {
@@ -886,15 +877,7 @@ private fun AudioPlayerPreview(
                     isPlaying = false
                     if (isServiceBacked && fallbackExo == null && !disposed) {
                         // Retry directly via local ExoPlayer if MediaController fails on file URI
-                        val exo = ExoPlayer.Builder(context)
-                            .setAudioAttributes(
-                                androidx.media3.common.AudioAttributes.Builder()
-                                    .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MUSIC)
-                                    .setUsage(androidx.media3.common.C.USAGE_MEDIA)
-                                    .build(),
-                                true
-                            )
-                            .build()
+                        val exo = buildTunedExoPlayer(context, isVideo = false)
                         fallbackExo = exo
                         attachPlayer(exo, isServiceBacked = false)
                     } else {
@@ -906,16 +889,8 @@ private fun AudioPlayerPreview(
             player.addListener(pListener)
         }
 
-        // Start with instant local ExoPlayer so play never hangs; upgrade seamlessly only if needed
-        val instantExo = ExoPlayer.Builder(context)
-            .setAudioAttributes(
-                androidx.media3.common.AudioAttributes.Builder()
-                    .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MUSIC)
-                    .setUsage(androidx.media3.common.C.USAGE_MEDIA)
-                    .build(),
-                true
-            )
-            .build()
+        // Start with instant tuned local ExoPlayer so play never hangs; upgrade seamlessly only if needed
+        val instantExo = buildTunedExoPlayer(context, isVideo = false)
         fallbackExo = instantExo
         attachPlayer(instantExo, isServiceBacked = false)
 

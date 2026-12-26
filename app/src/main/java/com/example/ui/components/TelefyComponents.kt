@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.Splitscreen
 import androidx.compose.material.icons.rounded.Star
@@ -82,6 +83,7 @@ import com.example.ui.theme.EmeraldTertiary
 import com.example.ui.theme.FolderColor
 import com.example.ui.theme.LocalLiquidGlass
 import com.example.ui.theme.liquidGlass
+import com.example.ui.theme.liquidGlassPill
 import com.example.ui.utils.FileCategory
 import com.example.ui.utils.Formatters
 import com.example.ui.viewmodel.DisplayFile
@@ -428,13 +430,32 @@ fun FileCardItem(
                         .background(tint.copy(alpha = 0.12f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (thumbnailFile != null && file.category == FileCategory.IMAGE && !file.entity.isEncrypted) {
+                    val showVisualThumb = thumbnailFile != null &&
+                        (file.category == FileCategory.IMAGE || file.category == FileCategory.VIDEO) &&
+                        !file.entity.isEncrypted
+                    if (showVisualThumb) {
                         AsyncImage(
                             model = thumbnailFile,
                             contentDescription = file.displayName,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.matchParentSize()
                         )
+                        if (file.category == FileCategory.VIDEO) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.56f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Play video",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                     } else {
                         Icon(
                             imageVector = icon,
@@ -548,13 +569,32 @@ fun FileCardItem(
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (thumbnailFile != null && file.category == FileCategory.IMAGE && !file.entity.isEncrypted) {
+                    val showListThumb = thumbnailFile != null &&
+                        (file.category == FileCategory.IMAGE || file.category == FileCategory.VIDEO) &&
+                        !file.entity.isEncrypted
+                    if (showListThumb) {
                         AsyncImage(
                             model = thumbnailFile,
                             contentDescription = shownName,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.matchParentSize()
                         )
+                        if (file.category == FileCategory.VIDEO) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.56f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Play video",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
                     } else {
                         Icon(
                             imageVector = icon,

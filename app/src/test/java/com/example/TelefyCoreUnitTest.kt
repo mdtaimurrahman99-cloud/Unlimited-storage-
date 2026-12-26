@@ -15,7 +15,12 @@ import com.example.data.preferences.UserSettings
 import com.example.data.telegram.TelegramBotClient
 import com.example.data.telegram.TelegramBuildCredentials
 import com.example.data.worker.UploadActionReceiver
+import com.example.ui.screens.AudioRepeatMode
+import com.example.ui.screens.computeNextTrackIndex
+import com.example.ui.screens.computePrevTrackIndex
 import com.example.ui.screens.formatE164Phone
+import com.example.ui.screens.formatPlayerMs
+import com.example.ui.screens.formatSpeedLabel
 import com.example.ui.screens.inferPlaybackMimeType
 import com.example.ui.screens.isValidLocalPhone
 import com.example.ui.utils.FileCategory
@@ -587,5 +592,96 @@ class TelefyCoreUnitTest {
         assertEquals(9999999, TelegramBuildCredentials.resolveApiId("YOUR_TELEGRAM_API_ID", "9999999"))
         assertEquals("fallbackhash1234", TelegramBuildCredentials.resolveApiHash("MY_HASH", "fallbackhash1234"))
         assertEquals(0, TelegramBuildCredentials.resolveApiId("not_a_number", ""))
+    }
+
+    @Test
+    fun mockWebServer_sendVideoWithFallback_streamsAndFallsBackToDocument() = runBlocking {
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        val client = TelegramBotClient(
+            defaultBaseUrl = baseUrl,
+            client = OkHttpClient.Builder()
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
+                .build(),
+            delayFn = { }
+        )
+
+        val videoFile = File(tempDir, "clip.mp4").apply { writeBytes(ByteArray(1024) { 7 }) }
+        val progressSeen = mutableListOf<Pair<Long, Long>>()
+
+        // 1. Direct sendVideo succeeds with supports_streaming=true
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .setBody("""{"ok":true,"result":{"message_id":401,"video":{"file_id":"BAAC_VID_401"}}}""")
+        )
+        val okRes = client.sendVideoWithFallback(
+            botToken = "123:ABC",
+            chatId = "-100555",
+            file = videoFile,
+            uploadFileName = "clip.mp4",
+            width = 1280,
+            height = 720,
+            durationSeconds = 12,
+            onProgress = { w, t -> progressSeen += w to t }
+        )
+        assertTrue(okRes.ok)
+        assertEquals("BAAC_VID_401", okRes.fileId)
+        assertEquals(401L, okRes.messageId)
+        assertTrue(progressSeen.isNotEmpty())
+        assertEquals(1024L, progressSeen.last().first)
+        val req1 = server.takeRequest()
+        assertTrue(req1.path!!.contains("/sendVideo"))
+        assertTrue(req1.body.readUtf8().contains("supports_streaming"))
+
+        // 2. When sendVideo rejects, falls back cleanly to sendDocument
+        server.enqueue(
+            MockResponse().setResponseCode(400)
+                .setBody("""{"ok":false,"description":"Bad Request: wrong file format"}""")
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .setBody("""{"ok":true,"result":{"message_id":402,"document":{"file_id":"BQAC_DOC_402"}}}""")
+        )
+        val fallbackRes = client.sendVideoWithFallback(
+            botToken = "123:ABC",
+            chatId = "-100555",
+            file = videoFile,
+            uploadFileName = "clip.mkv",
+            mimeType = "video/x-matroska"
+        )
+        assertTrue(fallbackRes.ok)
+        assertEquals("BQAC_DOC_402", fallbackRes.fileId)
+        assertTrue(server.takeRequest().path!!.contains("/sendVideo"))
+        assertTrue(server.takeRequest().path!!.contains("/sendDocument"))
+    }
+
+    @Test
+    fun mediaPlayerHelpers_formatRepeatShuffleAndPrevBehavior() {
+        assertEquals("0:05", formatPlayerMs(5_000L))
+        assertEquals("2:15", formatPlayerMs(135_000L))
+        assertEquals("1:01:05", formatPlayerMs(3_665_000L))
+
+        assertEquals("1x", formatSpeedLabel(1.0f))
+        assertEquals("1.25x", formatSpeedLabel(1.25f))
+        assertEquals("2x", formatSpeedLabel(2.0f))
+
+        assertEquals(AudioRepeatMode.ALL, AudioRepeatMode.OFF.next())
+        assertEquals(AudioRepeatMode.ONE, AudioRepeatMode.ALL.next())
+        assertEquals(AudioRepeatMode.OFF, AudioRepeatMode.ONE.next())
+
+        // Auto-advance at end: OFF stops (null), ALL wraps (0), ONE repeats current
+        assertEquals(null, computeNextTrackIndex(2, 3, false, AudioRepeatMode.OFF, isAutoAdvance = true))
+        assertEquals(0, computeNextTrackIndex(2, 3, false, AudioRepeatMode.ALL, isAutoAdvance = true))
+        assertEquals(2, computeNextTrackIndex(2, 3, false, AudioRepeatMode.ONE, isAutoAdvance = true))
+        // Manual next wraps smoothly
+        assertEquals(0, computeNextTrackIndex(2, 3, false, AudioRepeatMode.OFF, isAutoAdvance = false))
+        // Shuffle always picks a different index when size > 1
+        val shuffled = computeNextTrackIndex(1, 3, true, AudioRepeatMode.OFF, isAutoAdvance = false, kotlin.random.Random(42))
+        assertNotEquals(1, shuffled)
+
+        // Prev restarts track if > 3s played, otherwise moves to previous (wrapping to last)
+        assertEquals(1 to true, computePrevTrackIndex(1, 3, 5_000L))
+        assertEquals(0 to false, computePrevTrackIndex(1, 3, 1_500L))
+        assertEquals(2 to false, computePrevTrackIndex(0, 3, 500L))
     }
 }

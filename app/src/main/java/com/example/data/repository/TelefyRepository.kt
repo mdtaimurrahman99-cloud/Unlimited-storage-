@@ -740,11 +740,13 @@ class TelefyRepository(
         val chunkEntities = mutableListOf<ChunkEntity>()
         val customBaseUrl = settings.customBotApiUrl.ifBlank { null }
         val isImage = mimeType.startsWith("image/", ignoreCase = true)
+        val isVideo = mimeType.startsWith("video/", ignoreCase = true)
 
-        val copyBuf = ByteArray(64 * 1024)
+        val copyBuf = ByteArray(256 * 1024)
         var chunkIndex = 0
         var totalBytesRead = 0L
         val startTimeNs = System.nanoTime()
+        var lastUiEmitMs = 0L
         var reachedEof = false
 
         var firstTelegramFileId: String? = null
@@ -754,6 +756,9 @@ class TelefyRepository(
         var firstSavedTdId: Int? = null
         var thumbLocalPath: String? = null
         var thumbTgFileId: String? = null
+        var videoWidth = 0
+        var videoHeight = 0
+        var videoDurationSec = 0
         val wantBot = settings.usesBotApiUpload
         val wantSaved = settings.usesSavedMessagesUpload && accountClient.isReady
         var allChunksSyncedBot = wantBot
@@ -784,20 +789,24 @@ class TelefyRepository(
                         chunkPlainBytes += n
                         totalBytesRead += n
 
-                        val elapsedSec = ((System.nanoTime() - startTimeNs) / 1_000_000_000.0).coerceAtLeast(0.05)
-                        val speed = totalBytesRead / elapsedSec
-                        val estTotal = if (reportedSize > 0) maxOf(reportedSize, totalBytesRead) else totalBytesRead
-                        val estChunks = ((estTotal + effectiveChunkBytes - 1) / effectiveChunkBytes).toInt().coerceAtLeast(chunkIndex + 1)
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - lastUiEmitMs >= 150L || reachedEof || chunkPlainBytes >= effectiveChunkBytes) {
+                            lastUiEmitMs = nowMs
+                            val elapsedSec = ((System.nanoTime() - startTimeNs) / 1_000_000_000.0).coerceAtLeast(0.05)
+                            val speed = totalBytesRead / elapsedSec
+                            val estTotal = if (reportedSize > 0) maxOf(reportedSize, totalBytesRead) else totalBytesRead
+                            val estChunks = ((estTotal + effectiveChunkBytes - 1) / effectiveChunkBytes).toInt().coerceAtLeast(chunkIndex + 1)
 
-                        updateTask(taskId) {
-                            it.copy(
-                                totalBytes = estTotal.coerceAtLeast(1L),
-                                processedBytes = totalBytesRead,
-                                currentChunk = chunkIndex + 1,
-                                totalChunks = estChunks,
-                                speedBytesPerSec = speed,
-                                detailMessage = "Chunk ${chunkIndex + 1}/$estChunks • ${if (shouldEncrypt) "Streaming AES-256" else "Streaming"}..."
-                            )
+                            updateTask(taskId) {
+                                it.copy(
+                                    totalBytes = estTotal.coerceAtLeast(1L),
+                                    processedBytes = totalBytesRead,
+                                    currentChunk = chunkIndex + 1,
+                                    totalChunks = estChunks,
+                                    speedBytesPerSec = speed,
+                                    detailMessage = "Chunk ${chunkIndex + 1}/$estChunks • ${if (shouldEncrypt) "Encrypting" else "Preparing"}..."
+                                )
+                            }
                         }
                     }
                 }
@@ -808,10 +817,20 @@ class TelefyRepository(
                 break
             }
 
-            // Generate a small thumbnail BEFORE encrypting chunk 0 of an image (original bytes untouched!)
-            if (chunkIndex == 0 && isImage && !isVault) {
+            // Generate a small thumbnail BEFORE encrypting chunk 0 of an image or video (original bytes untouched!)
+            if (chunkIndex == 0 && (isImage || isVideo) && !isVault) {
                 val thumbDest = File(thumbsRootDir, "${fileId}_thumb.jpg")
-                TelegramBotClient.generateThumbnailFile(rawTempFile, thumbDest)?.let { thumb ->
+                val generatedThumb = if (isImage) {
+                    TelegramBotClient.generateThumbnailFile(rawTempFile, thumbDest)
+                } else {
+                    TelegramBotClient.extractVideoMetadata(rawTempFile)?.let { (w, h, dur) ->
+                        videoWidth = w
+                        videoHeight = h
+                        videoDurationSec = dur
+                    }
+                    TelegramBotClient.generateVideoThumbnailFile(rawTempFile, thumbDest)
+                }
+                generatedThumb?.let { thumb ->
                     thumbLocalPath = thumb.absolutePath
                 }
             }
@@ -864,8 +883,10 @@ class TelefyRepository(
                     chunkStatus = "PENDING"
                     chunkLastError = networkBlocked
                 } else {
-                    val estChunks = ((maxOf(reportedSize, totalBytesRead) + effectiveChunkBytes - 1) / effectiveChunkBytes)
+                    val estTotalForUpload = if (reachedEof) totalBytesRead else maxOf(reportedSize, totalBytesRead)
+                    val estChunks = ((estTotalForUpload + effectiveChunkBytes - 1) / effectiveChunkBytes)
                         .toInt().coerceAtLeast(chunkIndex + 1)
+                    val isSingleChunkVideo = isVideo && !shouldEncrypt && chunkIndex == 0 && reachedEof && estChunks == 1
                     val uploadName = if (estChunks > 1) "${fileName}.part%03d".format(chunkIndex) else fileName
                     val captionText = "Telefy • ${if (isVault) "Encrypted Vault" else fileName}${if (estChunks > 1) " (${chunkIndex + 1})" else ""}"
 
@@ -873,29 +894,80 @@ class TelefyRepository(
                     var anyChunkFailed = false
 
                     if (wantBot) {
+                        val chunkStartOffset = (totalBytesRead - chunkPlainBytes).coerceAtLeast(0L)
+                        val chunkUploadStartNs = System.nanoTime()
+                        var lastHttpEmitMs = 0L
+                        val onChunkUploadProgress: (Long, Long) -> Unit = { written, total ->
+                            val nowMs = System.currentTimeMillis()
+                            if (nowMs - lastHttpEmitMs >= 150L || written >= total) {
+                                lastHttpEmitMs = nowMs
+                                val safeTotal = total.coerceAtLeast(1L)
+                                val elapsedSec = ((System.nanoTime() - chunkUploadStartNs) / 1_000_000_000.0).coerceAtLeast(0.05)
+                                val uploadSpeed = written / elapsedSec
+                                val overallProcessed = (chunkStartOffset + written).coerceAtMost(estTotalForUpload.coerceAtLeast(1L))
+                                val pct = ((written * 100L) / safeTotal).coerceIn(0L, 100L)
+                                updateTask(taskId) {
+                                    it.copy(
+                                        totalBytes = estTotalForUpload.coerceAtLeast(1L),
+                                        processedBytes = overallProcessed,
+                                        currentChunk = chunkIndex + 1,
+                                        totalChunks = estChunks,
+                                        speedBytesPerSec = uploadSpeed,
+                                        detailMessage = "Uploading ${if (isSingleChunkVideo) "video" else "part ${chunkIndex + 1}/$estChunks"} • $pct%"
+                                    )
+                                }
+                            }
+                        }
+
                         updateTask(taskId) {
                             it.copy(
                                 currentChunk = chunkIndex + 1,
                                 totalChunks = estChunks,
-                                detailMessage = "Chunk ${chunkIndex + 1}/$estChunks • Uploading to Bot Channel..."
+                                detailMessage = "Uploading ${if (isSingleChunkVideo) "video" else "chunk ${chunkIndex + 1}/$estChunks"}..."
                             )
                         }
-                        val res = telegramClient.sendDocumentWithRetry(
-                            botToken = settings.telegramBotToken,
-                            chatId = settings.telegramChatId,
-                            file = finalChunkFile,
-                            uploadFileName = if (shouldEncrypt) "enc_${fileId.take(6)}_p$chunkIndex.enc" else uploadName,
-                            caption = captionText,
-                            baseUrl = customBaseUrl,
-                            maxAttempts = 4,
-                            onAttemptFailed = { attempt, err, waitSec ->
-                                chunkRetries = attempt
-                                chunkLastError = if (waitSec > 0) "$err (retry in ${waitSec}s)" else err
-                                updateTask(taskId) {
-                                    it.copy(detailMessage = "Bot retry #$attempt (${waitSec}s wait)...")
-                                }
-                            }
-                        )
+
+                        val res = if (isSingleChunkVideo) {
+                            telegramClient.sendVideoWithFallback(
+                                botToken = settings.telegramBotToken,
+                                chatId = settings.telegramChatId,
+                                file = finalChunkFile,
+                                uploadFileName = uploadName,
+                                mimeType = mimeType.ifBlank { "video/mp4" },
+                                caption = captionText,
+                                thumbnailFile = thumbLocalPath?.let(::File),
+                                width = videoWidth,
+                                height = videoHeight,
+                                durationSeconds = videoDurationSec,
+                                baseUrl = customBaseUrl,
+                                onAttemptFailed = { attempt, err, waitSec ->
+                                    chunkRetries = attempt
+                                    chunkLastError = if (waitSec > 0) "$err (retry in ${waitSec}s)" else err
+                                    updateTask(taskId) {
+                                        it.copy(detailMessage = if (waitSec > 0) "Bot retry #$attempt (${waitSec}s wait)..." else "Switching to document upload...")
+                                    }
+                                },
+                                onProgress = onChunkUploadProgress
+                            )
+                        } else {
+                            telegramClient.sendDocumentWithRetry(
+                                botToken = settings.telegramBotToken,
+                                chatId = settings.telegramChatId,
+                                file = finalChunkFile,
+                                uploadFileName = if (shouldEncrypt) "enc_${fileId.take(6)}_p$chunkIndex.enc" else uploadName,
+                                caption = captionText,
+                                baseUrl = customBaseUrl,
+                                maxAttempts = 4,
+                                onAttemptFailed = { attempt, err, waitSec ->
+                                    chunkRetries = attempt
+                                    chunkLastError = if (waitSec > 0) "$err (retry in ${waitSec}s)" else err
+                                    updateTask(taskId) {
+                                        it.copy(detailMessage = "Bot retry #$attempt (${waitSec}s wait)...")
+                                    }
+                                },
+                                onProgress = onChunkUploadProgress
+                            )
+                        }
                         if (res.ok && res.fileId != null) {
                             tgFileId = res.fileId
                             tgMsgId = res.messageId
@@ -926,6 +998,7 @@ class TelefyRepository(
                                 detailMessage = "Uploading to Saved Messages..."
                             )
                         }
+                        var lastSavedEmitMs = 0L
                         val savedRes = accountClient.uploadFileToSavedMessages(
                             file = finalChunkFile,
                             fileName = if (shouldEncrypt) "enc_${fileId.take(6)}_p$chunkIndex.enc" else uploadName,
@@ -933,12 +1006,16 @@ class TelefyRepository(
                             caption = captionText,
                             isEncrypted = shouldEncrypt,
                             onProgress = { written, total ->
-                                updateTask(taskId) {
-                                    it.copy(
-                                        processedBytes = written.coerceAtMost(total.coerceAtLeast(1L)),
-                                        totalBytes = total.coerceAtLeast(it.totalBytes),
-                                        detailMessage = "Saved Messages • ${Formatters.formatBytes(written)} / ${Formatters.formatBytes(total)}"
-                                    )
+                                val nowMs = System.currentTimeMillis()
+                                if (nowMs - lastSavedEmitMs >= 150L || written >= total) {
+                                    lastSavedEmitMs = nowMs
+                                    updateTask(taskId) {
+                                        it.copy(
+                                            processedBytes = written.coerceAtMost(total.coerceAtLeast(1L)),
+                                            totalBytes = total.coerceAtLeast(it.totalBytes),
+                                            detailMessage = "Saved Messages • ${Formatters.formatBytes(written)} / ${Formatters.formatBytes(total)}"
+                                        )
+                                    }
                                 }
                             }
                         )
